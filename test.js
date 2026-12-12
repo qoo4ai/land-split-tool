@@ -1,0 +1,159 @@
+// 用法：node test.js [本機.dxf]　— 只印數量與面積，不印圖面內容
+const fs = require('fs');
+const assert = require('assert');
+const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
+const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions}')();
+const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
+const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
+const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
+
+// 100×50 矩形（大座標），底邊中間多一個節點
+const O = [200000, 2500000];
+const rect = [[0, 0], [40, 0], [100, 0], [100, 50], [0, 50]].map(p => [p[0] + O[0], p[1] + O[1]]);
+const [face] = G.findFaces(ring(rect));
+near(G.signedArea(face), 5000);
+const sides = G.sides(face);
+assert.strictEqual(sides.length, 4);
+const bottom = sides.find(s => Math.abs(s.a[1] - O[1]) < 1e-6 && Math.abs(s.b[1] - O[1]) < 1e-6);
+near(bottom.length, 100);
+near(G.depthOf(face, bottom), 50);
+near(G.areaWithin(face, bottom, 10), 1000);
+near(G.distForArea(face, bottom, 1234), 12.34, 0.001);
+const cut = G.splitPolygon(face, ...G.offsetLine(bottom, 10), false);
+assert.strictEqual(cut.pieces.length, 2);
+assert.deepStrictEqual(cut.pieces.map(p => Math.round(G.signedArea(p))).sort((a, b) => a - b), [1000, 4000]);
+
+// 凹形（U 字）：一條線切成三塊，總面積不變
+const U = G.findFaces(ring([[0, 0], [30, 0], [30, 30], [20, 30], [20, 10], [10, 10], [10, 30], [0, 30]]))[0];
+const u = G.splitPolygon(U, [-5, 20], [35, 20], false);
+assert.strictEqual(u.pieces.length, 3);
+near(total(u.pieces), G.signedArea(U));
+// 畫線只切到畫的範圍
+assert.strictEqual(G.splitPolygon(U, [-5, 20], [15, 20], true).pieces.length, 2);
+// 沒穿過土地就不切
+assert.strictEqual(G.splitPolygon(U, [-5, 20], [5, 20], true).pieces.length, 1);
+// 線剛好通過轉角
+near(total(G.splitPolygon(face, rect[0], rect[3], false).pieces), 5000);
+
+// 匯出 DXF 再匯入，區塊與面積不變
+const parts = cut.pieces.map((poly, i) => ({ name: i ? '停車場' : '=1+1', color: '#cfe3ff', poly }));
+const back = G.parseDxf(G.toDxf(parts));
+const again = G.findFaces(back.segs);
+assert.strictEqual(again.length, 2);
+near(total(again), 5000);
+assert(back.texts.some(x => x.t === '停車場'));
+// 方案檔存讀一致，壞檔要拒絕
+const plan = G.parsePlan(G.toPlan(parts, [{ side: bottom, dist: 10 }], back.texts));
+assert.deepStrictEqual(plan.parcels, parts);
+near(plan.cuts[0].dist, 10);
+assert.throws(() => G.parsePlan('{}'));
+assert.throws(() => G.parsePlan(G.toPlan([{ name: 'x', color: 'red', poly: face }], [], [])));
+assert(G.toCsv(parts).includes("\"'=1+1\""));
+
+// 合併：左右兩塊（共用邊上有一方多一個轉折點）
+const L1 = [[0, 0], [10, 0], [10, 5], [10, 10], [0, 10]];
+const R1 = [[10, 0], [30, 0], [30, 10], [10, 10]];
+const m = G.mergePolygons([L1, R1]);
+near(G.signedArea(m.poly), 300);
+near(m.seams.reduce((s, [a, b]) => s + Math.hypot(b[0] - a[0], b[1] - a[1]), 0), 10);
+// 合併後以左邊平移 15，跨過原地界
+const left = G.sides(m.poly).find(s => s.a[0] === 0 && s.b[0] === 0);
+near(G.areaWithin(m.poly, left, 15), 150);
+assert.strictEqual(G.splitPolygon(m.poly, ...G.offsetLine(left, 15), false).pieces.length, 2);
+// 分割過的兩塊可併回原狀
+near(G.signedArea(G.mergePolygons(cut.pieces).poly), 5000);
+// 不相鄰、只碰一角：拒絕
+const box = (x, y) => [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]];
+assert.strictEqual(G.mergePolygons([box(0, 0), box(20, 0)]), null);
+assert.strictEqual(G.mergePolygons([box(0, 0), box(10, 10)]), null);
+// 方案檔保留原地界，舊版方案檔也能開
+assert.strictEqual(G.parsePlan(G.toPlan(parts, [], [], m.seams)).seams.length, m.seams.length);
+
+// 建地：左邊是斜的梯形地，底邊為基準
+const Z = { front: 0, back: 0, left: 0, right: 0 }, S = (f, b, l, r) => ({ front: f, back: b, left: l, right: r });
+const T = G.findFaces(ring([[0, 0], [100, 0], [100, 60], [30, 60]]))[0];
+const base = G.sides(T).find(s => s.a[1] === 0 && s.b[1] === 0);
+const lot = G.buildingLot(T, base, 20, 30, Z, false);
+assert.strictEqual(lot.pieces.length, 2);
+assert.strictEqual(G.sides(lot.pieces[0]).length, 4);
+near(G.signedArea(lot.pieces[0]), (35 + 20) / 2 * 30, 0.5);
+near(total(lot.pieces), G.signedArea(T), 0.5);
+near(G.signedArea(G.buildingLot(T, base, 20, 30, Z, true).pieces[0]), 600, 0.5);
+// 四邊都退 2：靠直角側（另一端），建地 24×34
+const e2 = G.buildingLot(T, base, 20, 30, S(2, 2, 2, 2), true);
+near(G.signedArea(e2.pieces[0]), 24 * 34, 0.5);
+// 靠斜邊側：建物到斜邊的垂直距離要 ≥ 2，所以左緣在 16+√5
+const s2 = G.buildingLot(T, base, 20, 30, S(2, 2, 2, 2), false);
+near(s2.building.rect[0][0], 16 + Math.sqrt(5), 0.02);
+near(G.signedArea(s2.pieces[0]), ((16 + Math.sqrt(5) + 22) + (16 + Math.sqrt(5) + 22 - 17)) / 2 * 34, 1);
+// 前後左右不同：站在底邊面向土地看，左＝世界座標的 x 較小側。靠起點端時左退縮決定建物離斜邊多遠
+const lr = G.buildingLot(T, base, 20, 30, S(1, 1, 6, 0), false);
+const lr2 = G.buildingLot(T, base, 20, 30, S(1, 1, 0, 6), false);
+assert(lr.building.rect[0][0] > lr2.building.rect[0][0] + 5);
+// 前退縮 5：建物離底邊 5
+near(G.buildingLot(T, base, 20, 30, S(5, 0, 0, 0), true).building.rect[0][1], 5);
+// 深度等於整塊地、面寬等於整塊地
+assert.strictEqual(G.buildingLot(T, base, 20, 60, Z, true).pieces.length, 2);
+assert.strictEqual(G.buildingLot(face, bottom, 100, 50, Z, false).pieces.length, 1);
+// 放不下
+assert.strictEqual(G.buildingLot(T, base, 20, 61, Z, false), null);
+assert.strictEqual(G.buildingLot(T, base, 90, 60, Z, false), null);
+assert.strictEqual(G.buildingLot(face, bottom, 98, 48, S(2, 2, 2, 2), false), null);
+// 建物存檔、匯出 DXF 後再匯入不會變成地界
+assert.strictEqual(G.parsePlan(G.toPlan(parts, [], [], [], [lot.building], { bcr: 60, far: 180 })).zoning.far, 180);
+assert.strictEqual(G.parsePlan(G.toPlan(parts, [], [], [], [lot.building])).buildings.length, 1);
+assert.throws(() => G.parsePlan(G.toPlan(parts, [], [], [], [], { bcr: -5 })));
+const lotParts = lot.pieces.map(poly => ({ name: 'x', poly }));
+assert.strictEqual(G.findFaces(G.parseDxf(G.toDxf(lotParts, [lot.building])).segs).length, 2);
+assert(G.toCsv(parts, { bcr: 60, far: 180 }).includes('建築面積上限'));
+
+// 可建長方形：100×50 退縮 2 → 96×46；指定面寬 30 → 深度 46；指定深度 20 → 面寬 96
+const ro = G.rectOptions(face, bottom, S(2, 2, 2, 2), false);
+near(ro.w, 96, 0.5); near(ro.d, 46, 0.5);
+near(ro.depthFor(30), 46, 0.5); near(ro.widthFor(20), 96, 0.5);
+assert.strictEqual(ro.depthFor(99), 0);
+// 梯形：最大長方形必須通過精確條件（用獨立的取樣檢查距離）
+const rt = G.rectOptions(T, base, S(3, 1, 4, 2), false);
+const distTo = (pt) => Math.min(...T.map((a, i) => { const b = T[(i + 1) % T.length], e = [b[0] - a[0], b[1] - a[1]]; const k = Math.max(0, Math.min(1, ((pt[0] - a[0]) * e[0] + (pt[1] - a[1]) * e[1]) / (e[0] * e[0] + e[1] * e[1]))); return Math.hypot(pt[0] - a[0] - k * e[0], pt[1] - a[1] - k * e[1]); }));
+let minD = Infinity;
+for (let k = 0; k <= 40; k++) for (const [a, b] of rt.rect.map((p, i) => [p, rt.rect[(i + 1) % 4]])) minD = Math.min(minD, distTo([a[0] + (b[0] - a[0]) * k / 40, a[1] + (b[1] - a[1]) * k / 40]));
+assert(minD >= 1 - 0.01, 'min distance ' + minD);  // 最小退縮為後邊的 1
+assert(G.signedArea(T) > rt.w * rt.d);
+
+console.log('合成案例全部通過');
+
+if (process.argv[2]) {
+  const d = G.parseDxf(fs.readFileSync(process.argv[2], 'utf8'));
+  const faces = G.findFaces(d.segs);
+  console.log('線段', d.segs.length, '文字', d.texts.length, '區塊', faces.length, '總面積', total(faces).toFixed(1));
+  let n = 0, bad = 0;
+  for (const f of faces) for (const s of G.sides(f)) {
+    const depth = G.depthOf(f, s);
+    if (depth < 1) continue;
+    const r = G.splitPolygon(f, ...G.offsetLine(s, depth / 3), false);
+    n++;
+    if (r.pieces.length < 2 || Math.abs(total(r.pieces) - G.signedArea(f)) > 1) bad++;
+  }
+  console.log('逐邊平移分割', n, '次，異常', bad);
+  let pairs = 0, wrong = 0;
+  for (let i = 0; i < faces.length; i++) for (let j = i + 1; j < faces.length; j++) {
+    const r = G.mergePolygons([faces[i], faces[j]]);
+    if (!r) continue;
+    pairs++;
+    if (Math.abs(G.signedArea(r.poly) - total([faces[i], faces[j]])) > 1) wrong++;
+  }
+  console.log('可兩兩合併', pairs, '組，面積異常', wrong);
+  let tried = 0, fit = 0, off = 0;
+  for (const f of faces) for (const s of G.sides(f)) for (const end of [false, true]) {
+    tried++;
+    const r = G.buildingLot(f, s, 15, 10, S(2, 1, 1, 1), end);
+    if (!r) continue;
+    fit++;
+    if (Math.abs(total(r.pieces) - G.signedArea(f)) > 1) off++;
+  }
+  let rects = 0; const t0 = Date.now();
+  for (const f of faces) for (const s of G.sides(f)) if (G.rectOptions(f, s, S(5, 3, 2, 2), false)) rects++;
+  console.log('可建長方形', rects, '組，耗時', Date.now() - t0, 'ms');
+  console.log('試放 15×10 建物', tried, '次，放得下', fit, '，面積異常', off);
+}
