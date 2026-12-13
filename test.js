@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -121,6 +121,25 @@ for (let k = 0; k <= 40; k++) for (const [a, b] of rt.rect.map((p, i) => [p, rt.
 assert(minD >= 1 - 0.01, 'min distance ' + minD);  // 最小退縮為後邊的 1
 assert(G.signedArea(T) > rt.w * rt.d);
 
+
+// 在土地內直接放建物：貼邊、退縮、重疊都要擋下來
+{
+  const sq = G.findFaces(ring([[0, 0], [30, 0], [30, 20], [0, 20]].map(p => [p[0] + O[0], p[1] + O[1]])))[0];
+  const bot = G.sides(sq).find(s => Math.abs(s.a[1] - s.b[1]) < 1e-6 && s.a[1] < O[1] + 1);
+  const S0 = { front: 0, back: 0, left: 0, right: 0 };
+  const c = (x, y) => [O[0] + x, O[1] + y];
+  const ok = G.placeBuilding(sq, bot, c(10, 8), 10, 6, S0, []);
+  assert.strictEqual(ok.err, null);
+  near(Math.abs(G.signedArea(ok.rect)), 60);
+  assert.strictEqual(G.placeBuilding(sq, bot, c(2, 8), 10, 6, S0, []).err, 'bounds');          // 超出左界
+  assert.strictEqual(G.placeBuilding(sq, bot, c(10, 8), 10, 6, { front: 6, back: 0, left: 0, right: 0 }, []).err, 'bounds'); // 前退縮
+  assert.strictEqual(G.placeBuilding(sq, bot, c(14, 8), 10, 6, S0, [ok.rect]).err, 'overlap'); // 重疊
+  assert.strictEqual(G.placeBuilding(sq, bot, c(20, 8), 10, 6, S0, [ok.rect]).err, null);       // 剛好貼邊不算重疊
+  assert.strictEqual(G.rectsOverlap(ok.rect, ok.rect), true);
+  { const ns = G.nearestSide(sq, c(15, 1)); near(ns.a[1], O[1]); near(ns.b[1], O[1]); }
+  assert.strictEqual(G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: sq }], [], [], [], [{ ...ok, w: 10, d: 6, floors: 3 }])).buildings[0].floors, 3);
+  assert.strictEqual(G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: sq }], [], [], [], [{ ...ok, w: 10, d: 6 }])).buildings[0].floors, 1);
+}
 console.log('合成案例全部通過');
 
 if (process.argv[2]) {

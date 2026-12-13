@@ -28,6 +28,12 @@
   tbody tr { cursor: pointer; }
   tr.sel { background: #dbe8ff; }
   small { color: #666; }
+  [hidden] { display: none !important; }
+  #bar { position: absolute; top: 6px; left: 6px; right: 6px; z-index: 3; display: flex; gap: 4px; flex-wrap: wrap; pointer-events: none; }
+  #bar button { pointer-events: auto; background: rgba(255,255,255,.93); padding: 4px 9px; min-height: 34px; font-size: 14px; }
+  #bar button.on { background: #1f5fbf; border-color: #1f5fbf; color: #fff; }
+  #bar button:disabled { opacity: .45; }
+  #bar .sp { flex: 1; }
   /* ===== 手機版：地圖在上、操作面板在下 ===== */
   @media (max-width: 800px), (pointer: coarse) and (max-width: 1100px) {
     html, body { height: 100%; overscroll-behavior: none; }
@@ -50,12 +56,22 @@
 <div id="side">
   <h2 style="margin-top:0">匯入（DXF 圖檔或之前存的方案）</h2>
   <div class="row"><input type="file" id="file"></div>
+  <div class="row" id="restoreRow" hidden><button id="restore" class="primary">繼續上次的方案</button><small id="restoreInfo"></small></div>
   <div id="hint">請先選擇 DXF 圖檔或方案檔。</div>
 
-  <div class="row">
-    <button id="mSelect" class="on">① 選土地／邊界</button>
-    <button id="mLine">自由畫線分割</button>
-    <button id="mMerge">合併土地</button>
+  <div id="lineOpt" hidden>
+    <div class="row">切線方向
+      <select id="lineDir">
+        <option value="free">自由（點兩點）</option>
+        <option value="perp">垂直於最近的地界</option>
+        <option value="para">平行於最近的地界</option>
+        <option value="angle">指定角度</option>
+      </select>
+      <span id="angWrap" hidden><input type="number" id="lineAng" step="1" value="90" style="width:80px"> °</span></div>
+    <div class="row"><small>垂直／平行／角度：點一下起點（靠近地界會吸附），再點任意處確認，直線會穿過含起點的土地。角度 0°＝正東、逆時針為正。</small></div>
+  </div>
+  <div id="measOpt" hidden>
+    <div class="row"><button id="measBack">退一點</button><button id="measClear">清除量測</button></div>
   </div>
   <div class="row" id="mergeRow" hidden><button id="doMerge" class="primary" disabled>確定合併</button></div>
   <div id="info"></div>
@@ -65,7 +81,7 @@
   <div class="row">或指定面積 <input type="number" id="area" min="0" step="10">
     <select id="unit"><option value="m2">㎡</option><option value="ping">坪</option></select></div>
 
-  <h2>③ 或：放一棟長方形建物</h2>
+  <h2>③ 建物（切出建地，或用地圖上的「放建物」直接放置）</h2>
   <div class="row">面寬 <input type="number" id="bw" min="0" step="1" style="width:80px">
     × 深 <input type="number" id="bd" min="0" step="1" style="width:80px"> m</div>
   <div class="row"><small>退縮（站在基準邊、面向土地看）</small></div>
@@ -78,6 +94,9 @@
     <button id="bswap">面寬⇄深互換</button>
     <button id="useRect" disabled>採用最大可建尺寸</button>
   </div>
+  <div class="row">樓層數 <input type="number" id="bfl" min="1" max="200" step="1" value="1" style="width:70px"> 層
+    <small>（改數字會套用到所選土地上的建物）</small></div>
+  <div class="row"><small>「放建物」模式：點土地放置，面寬沿最近的地界；點已放的建物可移除。可在同一塊土地放多棟，下方會合計建蔽率與容積率。</small></div>
 
   <div class="row"><button id="apply" class="primary" disabled>確定分割</button></div>
 
@@ -95,10 +114,6 @@
     <label><input type="checkbox" id="showArea" checked> 面積</label>
     <label><input type="checkbox" id="showText"> 原圖文字</label>
   </div>
-  <div class="row">
-    <button id="undo" disabled>復原</button>
-    <button id="fit">全圖</button>
-  </div>
 
   <h2>匯出</h2>
   <div class="row">檔名 <input type="text" id="fname" value="分割方案" maxlength="40"></div>
@@ -108,12 +123,19 @@
     <button id="csv">面積表（Excel）</button>
     <button id="png">圖片</button>
   </div>
+  <div class="row"><small>進度會自動暫存在這支裝置的瀏覽器，不會上傳。</small> <button id="wipe">清除暫存</button></div>
 
   <h2>面積表</h2>
   <table><thead id="head"></thead><tbody id="list"></tbody></table>
-  <p><small>滾輪（手機：兩指）縮放、按住拖曳移動。本工具僅供規劃討論，正式分割以地政機關測量為準。</small></p>
+  <p><small>滾輪（手機：兩指）縮放、按住拖曳移動。手機在「畫線／量測／放建物」模式：按住拖曳時游標會在手指上方並出現放大鏡，放開即確定；快速點一下則直接點該處。本工具僅供規劃討論，正式分割以地政機關測量為準。</small></p>
 </div>
-<div id="main"><canvas id="cv"></canvas></div>
+<div id="main"><canvas id="cv"></canvas>
+  <div id="bar">
+    <button id="mSelect" class="on">選取</button><button id="mLine">畫線切</button><button id="mMeasure">量測</button><button id="mBuild">放建物</button><button id="mMerge">合併</button>
+    <span class="sp"></span>
+    <button id="undo" disabled>↶ 復原</button><button id="redo" disabled>↷ 重做</button><button id="fit">全圖</button>
+  </div>
+</div>
 </div>
 
 <script id="core">
@@ -491,6 +513,34 @@ function rectOptions(poly, side, sb, fromEnd) {
   return { w, d, rect: [F.P(x, y), F.P(x + w, y), F.P(x + w, y + d), F.P(x, y + d)], depthFor, widthFor };
 }
 
+// ===== 在土地內直接放建物（不切割土地） =====
+// 兩個凸多邊形（長方形）是否重疊；只是邊貼邊不算
+function rectsOverlap(a, b) {
+  const o = a[0];
+  for (const poly of [a, b]) for (let i = 0; i < poly.length; i++) {
+    const e = sub(poly[(i + 1) % poly.length], poly[i]), n = [-e[1], e[0]], L = len(n) || 1;
+    const proj = r => { const v = r.map(p => dot(sub(p, o), n) / L); return [Math.min(...v), Math.max(...v)]; };
+    const [a0, a1] = proj(a), [b0, b1] = proj(b);
+    if (a1 <= b0 + 1e-6 || b1 <= a0 + 1e-6) return false;
+  }
+  return true;
+}
+
+// 建物中心放在 center，面寬沿 side。err：null 可放、'bounds' 超出地界或不符退縮、'overlap' 與其他建物重疊
+function placeBuilding(poly, side, center, w, d, sb, others) {
+  const F = frame(side, false), pts = poly.map(F.loc), s = edgeSetbacks(pts, sb, false);
+  const [cx, cy] = F.loc(center), lo = [cx - w / 2, cy - d / 2], hi = [cx + w / 2, cy + d / 2];
+  const rect = [F.P(lo[0], lo[1]), F.P(hi[0], lo[1]), F.P(hi[0], hi[1]), F.P(lo[0], hi[1])];
+  if (!fitsBox(pts, s, lo, hi)) return { rect, err: 'bounds' };
+  if (others.some(o => rectsOverlap(rect, o))) return { rect, err: 'overlap' };
+  return { rect, err: null };
+}
+
+function nearestSide(poly, p) {
+  const ss = sides(poly);
+  return ss.reduce((b, x) => pointSeg(p, x.a, x.b) < pointSeg(p, b.a, b.b) ? x : b, ss[0]);
+}
+
 // ===== 匯出與匯入 =====
 // 簡易 DXF（地界線、名稱面積、邊長），中文用 \U+XXXX 讓各家 CAD 都讀得到
 function toDxf(parcels, buildings = []) {
@@ -523,12 +573,12 @@ function toDxf(parcels, buildings = []) {
       text('DIM', [(s.a[0] + s.b[0]) / 2 + n[0] * 1.5, (s.a[1] + s.b[1]) / 2 + n[1] * 1.5], 1.2, s.length.toFixed(2), deg);
     }
   }
-  for (const { rect, w, d } of buildings) {
+  for (const { rect, w, d, floors } of buildings) {
     rect.forEach((a, i) => {
       const b = rect[(i + 1) % 4];
       out.push('0', 'LINE', '8', 'BUILDING', '10', f(a[0]), '20', f(a[1]), '11', f(b[0]), '21', f(b[1]));
     });
-    text('BUILDING', [(rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2], 1.5, `建物 ${w}x${d}`);
+    text('BUILDING', [(rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2], 1.5, `建物 ${w}x${d}` + (floors > 1 ? ` ${floors}F` : ''));
   }
   out.push('0', 'ENDSEC', '0', 'EOF');
   return out.join('\r\n') + '\r\n';
@@ -586,7 +636,7 @@ function parsePlan(json) {
     })(),
     buildings: (d.buildings || []).map(b => {
       need(b && Array.isArray(b.rect) && b.rect.length === 4 && Number.isFinite(b.w) && Number.isFinite(b.d));
-      return { rect: b.rect.map(pt), w: b.w, d: b.d };
+      return { rect: b.rect.map(pt), w: b.w, d: b.d, floors: Number.isInteger(b.floors) && b.floors >= 1 && b.floors <= 200 ? b.floors : 1 };
     })
   };
 }
@@ -635,6 +685,11 @@ let parcels = [], cuts = [], texts = [], seams = [], buildings = [], history = [
 const picked = new Set(); // 合併模式中點選的土地
 let maxRect = null, rectCache = { key: '' };
 let sel = null, sideIdx = null, preview = null, mode = 'select', lineStart = null, mouse = null;
+let future = [], measurePts = [], aim = null, lineRef = null, lastType = 'mouse';
+const AIM_OFF = 56;                 // 觸控瞄準時，游標在手指上方多少像素
+const HIT = () => lastType === 'touch' ? 18 : 10;
+const center = b => [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2];
+const readFloors = () => Math.max(1, Math.min(200, Math.round(parseFloat($('bfl').value) || 1)));
 let view = { x: 0, y: 0, s: 1 };
 
 const toScreen = p => [(p[0] - view.x) * view.s, (view.y - p[1]) * view.s];
@@ -654,7 +709,8 @@ function load(text) {
   if (!faces.length) { hint('圖檔中找不到封閉區塊。請確認是含線段的 DXF，且單位為公尺。'); return; }
   nextId = 1;
   parcels = faces.map(f => makeParcel(f));
-  texts = d.texts; cuts = []; seams = []; buildings = []; history = [];
+  texts = d.texts; cuts = []; seams = []; buildings = []; history = []; future = [];
+  $('restoreRow').hidden = true;
   clearSelection(); fit(); refresh();
   hint(`已載入 ${parcels.length} 塊土地。請點一塊土地。`);
 }
@@ -669,7 +725,7 @@ function fit() {
 }
 
 function clearSelection() {
-  sel = null; sideIdx = null; preview = null; lineStart = null;
+  sel = null; sideIdx = null; preview = null; lineStart = null; lineRef = null;
   picked.clear();
   $('dist').value = ''; $('area').value = '';
 }
@@ -715,12 +771,86 @@ function offsetMark(side, dist) {
   label('平移 ' + fmt(dist) + ' m', x, y, 15, '#c0261c');
 }
 
-function drawBuilding({ rect, w, d }) {
+function drawBuilding({ rect, w, d, floors }, ghost) {
   path(rect); ctx.closePath();
-  ctx.fillStyle = 'rgba(90, 90, 90, .35)'; ctx.fill();
-  ctx.strokeStyle = '#222'; ctx.lineWidth = 2; ctx.setLineDash([]); ctx.stroke();
-  const [x, y] = toScreen([(rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2]);
-  label(`建物 ${w} × ${d} m`, x, y + 36, 14, '#000');
+  ctx.fillStyle = ghost ? (ghost === 'ok' ? 'rgba(31, 140, 60, .35)' : 'rgba(200, 40, 30, .35)') : 'rgba(90, 90, 90, .35)'; ctx.fill();
+  ctx.strokeStyle = ghost ? (ghost === 'ok' ? '#1d8a3c' : '#c0261c') : '#222'; ctx.lineWidth = 2; ctx.setLineDash(ghost ? [5, 4] : []); ctx.stroke(); ctx.setLineDash([]);
+  const [x, y] = toScreen(center({ rect }));
+  label(`建物 ${w} × ${d} m` + (floors > 1 ? `・${floors} 層` : ''), x, y + (ghost ? 0 : 36), 14, '#000');
+}
+
+// 量測：每段長度、夾角，三點以上再算連回起點的面積
+function measureInfo() {
+  const P = measurePts;
+  if (!P.length) return '';
+  let t = '', total = 0;
+  for (let i = 1; i < P.length; i++) {
+    const d = len(sub(P[i], P[i - 1])); total += d;
+    t += `第 ${i} 段 ${fmt(d)} m`;
+    if (i >= 2) {
+      const u = sub(P[i - 2], P[i - 1]), v = sub(P[i], P[i - 1]);
+      t += `，與上一段夾角 ${fmt(Math.abs(Math.atan2(cross(u, v), dot(u, v))) * 180 / Math.PI, 1)}°`;
+    }
+    t += '\n';
+  }
+  if (P.length >= 2) t += `累計 ${fmt(total)} m`;
+  if (P.length >= 3) {
+    const a = Math.abs(signedArea(P)), close = len(sub(P[P.length - 1], P[0]));
+    t += `\n連回起點：周長 ${fmt(total + close)} m，面積 ${fmt(a)} ㎡（${fmt(a * PING)} 坪）`;
+  }
+  return t || '再點下一點。';
+}
+
+function drawMeasure() {
+  const P = measurePts;
+  if (!P.length) return;
+  const pts = (mouse && (lastType !== 'touch' || aim)) ? P.concat([mouse]) : P;
+  if (P.length >= 3) {
+    path(P); ctx.closePath(); ctx.fillStyle = 'rgba(31, 95, 191, .12)'; ctx.fill();
+  }
+  ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 2; ctx.setLineDash([]);
+  path(P); ctx.stroke();
+  if (pts.length > P.length) { ctx.setLineDash([6, 4]); path([P[P.length - 1], mouse]); ctx.stroke(); ctx.setLineDash([]); }
+  if (P.length >= 3) { ctx.strokeStyle = '#7a9fd8'; ctx.setLineDash([3, 4]); path([P[P.length - 1], P[0]]); ctx.stroke(); ctx.setLineDash([]); }
+  for (let i = 1; i < pts.length; i++) {
+    const a = toScreen(pts[i - 1]), b = toScreen(pts[i]);
+    label(fmt(len(sub(pts[i], pts[i - 1]))) + ' m', (a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 12, 14, '#1f5fbf');
+  }
+  P.forEach(q => { const [x, y] = toScreen(q); ctx.fillStyle = '#1f5fbf'; ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 7); ctx.fill(); });
+}
+
+// 切線方向（單位向量）；自由模式或沒有基準時回傳 null
+function lineDirVec() {
+  const m = $('lineDir').value;
+  if (m === 'angle') { const a = (parseFloat($('lineAng').value) || 0) * Math.PI / 180; return [Math.cos(a), Math.sin(a)]; }
+  if (!lineRef) return null;
+  return m === 'perp' ? [-lineRef[1], lineRef[0]] : m === 'para' ? lineRef : null;
+}
+function nearestEdgeDir(pt) {
+  let best = null, bd = Infinity;
+  for (const p of parcels) for (const sd of sides(p.poly)) {
+    const d = pointSeg(pt, sd.a, sd.b);
+    if (d < bd) { bd = d; const e = sub(sd.b, sd.a), L = len(e) || 1; best = [e[0] / L, e[1] / L]; }
+  }
+  return best;
+}
+
+// 觸控瞄準時的放大鏡
+function drawAim() {
+  if (!aim) return;
+  const ratio = window.devicePixelRatio || 1, R = 52, Z = 2, half = R / Z;
+  const left = aim.x > cv.clientWidth / 2;
+  const cx = left ? R + 10 : cv.clientWidth - R - 10, cy = R + 92;
+  ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 1.5; ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(aim.x - 14, aim.y); ctx.lineTo(aim.x + 14, aim.y); ctx.moveTo(aim.x, aim.y - 14); ctx.lineTo(aim.x, aim.y + 14); ctx.stroke();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+  ctx.fillStyle = '#fff'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  ctx.drawImage(cv, (aim.x - half) * ratio, (aim.y - half) * ratio, 2 * half * ratio, 2 * half * ratio, cx - R, cy - R, 2 * R, 2 * R);
+  ctx.restore();
+  ctx.lineWidth = 2; ctx.strokeStyle = '#444'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+  ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10); ctx.stroke();
 }
 
 function draw() {
@@ -752,7 +882,7 @@ function draw() {
     label(fmt(p.area) + ' ㎡', x, y, 14, '#000');
     label(fmt(p.area * PING) + ' 坪', x, y + 18, 14, '#000');
   }
-  buildings.forEach(drawBuilding);
+  buildings.forEach(b => drawBuilding(b));
   if (maxRect && !preview) {
     ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
     path(maxRect.rect); ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
@@ -782,11 +912,26 @@ function draw() {
       sides(poly).forEach(s => dimension(s, '#c0261c', 13));
     });
   }
-  if (mode === 'line' && lineStart && mouse) {
-    ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 2; path([lineStart, mouse]); ctx.stroke();
-    const [x, y] = toScreen(mouse);
-    label(fmt(len(sub(mouse, lineStart))) + ' m', x + 40, y - 14, 14, '#c0261c');
+  if (mode === 'line' && lineStart) {
+    const dir = lineDirVec(), [sx, sy] = toScreen(lineStart);
+    ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 2;
+    if (dir) {
+      ctx.setLineDash([10, 6]); ctx.beginPath();
+      ctx.moveTo(sx - dir[0] * 6000, sy + dir[1] * 6000); ctx.lineTo(sx + dir[0] * 6000, sy - dir[1] * 6000); ctx.stroke(); ctx.setLineDash([]);
+      label(fmt((Math.atan2(dir[1], dir[0]) * 180 / Math.PI % 180 + 180) % 180, 1) + '°', sx + 34, sy - 16, 14, '#c0261c');
+    } else if (mouse) {
+      path([lineStart, mouse]); ctx.stroke();
+      const [x, y] = toScreen(mouse);
+      label(fmt(len(sub(mouse, lineStart))) + ' m', x + 40, y - 14, 14, '#c0261c');
+    }
+    ctx.fillStyle = '#c0261c'; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 7); ctx.fill();
   }
+  if (mode === 'measure') drawMeasure();
+  if (mode === 'build' && mouse && (lastType !== 'touch' || aim)) {
+    const g = tryPlace(mouse);
+    if (g) drawBuilding({ rect: g.rect, w: g.w, d: g.d, floors: readFloors() }, g.err ? 'bad' : 'ok');
+  }
+  drawAim();
 }
 
 const pct = id => { const v = parseFloat($(id).value); return v > 0 ? v / 100 : 0; };
@@ -812,13 +957,21 @@ function zoningText(p) {
   if (bcr) t += `\n建築面積上限 ${fmt(foot)} ㎡（${fmt(foot * PING)} 坪）`;
   if (far) t += `\n總樓地板面積上限 ${fmt(floor)} ㎡（${fmt(floor * PING)} 坪）`;
   if (bcr && far) t += `\n滿建蔽時約可蓋 ${fmt(far / bcr, 1)} 層`;
-  for (const b of buildings) {
-    const c = [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2];
-    if (!inside(c, p.poly)) continue;
-    const a = b.w * b.d;
-    t += `\n建物 ${b.w} × ${b.d} ＝ ${fmt(a)} ㎡`;
-    if (bcr) t += a > foot + 0.005 ? '，⚠ 超過建築面積上限' : `，占上限 ${fmt(a / foot * 100, 0)}%`;
-    if (far) t += `；依容積最多 ${Math.floor(floor / a + 1e-9)} 層`;
+  const mine = buildings.filter(b => inside(center(b), p.poly));
+  let fp = 0, fl = 0;
+  mine.forEach((b, i) => {
+    const a = b.w * b.d, f = b.floors || 1;
+    fp += a; fl += a * f;
+    t += `\n建物${mine.length > 1 ? ' ' + (i + 1) : ''}：${b.w} × ${b.d} ＝ ${fmt(a)} ㎡ × ${f} 層`;
+  });
+  if (mine.length) {
+    t += `\n建物共 ${mine.length} 棟，建築面積合計 ${fmt(fp)} ㎡`;
+    if (bcr) t += fp > foot + 0.005 ? '，⚠ 超過建築面積上限' : `，占上限 ${fmt(fp / foot * 100, 0)}%`;
+    if (far) {
+      t += `\n樓地板面積合計 ${fmt(fl)} ㎡`;
+      t += fl > floor + 0.005 ? '，⚠ 超過容積上限' : `，占上限 ${fmt(fl / floor * 100, 0)}%`;
+      if (mine.length === 1) t += `（依容積最多 ${Math.floor(floor / fp + 1e-9)} 層）`;
+    }
   }
   return t;
 }
@@ -872,16 +1025,19 @@ function refresh() {
     }
   }
   maxRect = cur && mode === 'select' ? computeRect(cur) : null;
-  if (cur) info += rectText() + zoningText(cur);
+  if (cur) info += (mode === 'select' ? rectText() : '') + zoningText(cur);
   $('useRect').disabled = !maxRect;
   if (picked.size) {
     const sum = parcels.filter(p => picked.has(p.id)).reduce((t, p) => t + p.area, 0);
     info = `已選 ${picked.size} 塊，合計 ${fmt(sum)} ㎡（${fmt(sum * PING)} 坪）`;
   }
+  if (mode === 'measure') info = measureInfo();
   $('info').textContent = info;
   $('doMerge').disabled = picked.size < 2;
   $('apply').disabled = !preview;
   $('undo').disabled = !history.length;
+  $('redo').disabled = !future.length;
+  autosave();
   draw();
 }
 
@@ -925,8 +1081,11 @@ function updatePreview(from) {
   refresh();
 }
 
+const snapshot = () => ({ parcels: parcels.slice(), cuts: cuts.slice(), seams: seams.slice(), buildings: buildings.slice(), nextId });
 function remember() {
-  history.push({ parcels: parcels.slice(), cuts: cuts.slice(), seams: seams.slice(), buildings: buildings.slice(), nextId });
+  history.push(snapshot());
+  if (history.length > 200) history.shift();
+  future = [];
 }
 
 function togglePick(id) {
@@ -958,18 +1117,37 @@ function commit(changes, mark, building) {
     parcels.splice(i, 1, ...made);
   }
   if (mark) cuts.push(mark);
-  if (building) buildings.push(building);
+  if (building) buildings.push({ ...building, floors: readFloors() });
   clearSelection();
   refresh();
 }
 
+// 先吸附到轉角，沒有轉角再吸附到邊上最近的點
 function snap(w) {
-  let best = w, bd = 10 / view.s;
+  const r = HIT() / view.s;
+  let best = null, bd = r;
   for (const p of parcels) for (const v of p.poly) {
     const d = len(sub(v, w));
     if (d < bd) { bd = d; best = v; }
   }
-  return best;
+  if (best) return best;
+  for (const p of parcels) p.poly.forEach((a, i) => {
+    const b = p.poly[(i + 1) % p.poly.length], e = sub(b, a);
+    const t = Math.max(0, Math.min(1, dot(sub(w, a), e) / (dot(e, e) || 1)));
+    const q = [a[0] + t * e[0], a[1] + t * e[1]], d = len(sub(w, q));
+    if (d < bd) { bd = d; best = q; }
+  });
+  return best || w;
+}
+
+// 放建物：回傳 { parcel, rect, err, w, d }；沒輸入尺寸或不在土地內時回傳 null
+function tryPlace(w) {
+  const bw = parseFloat($('bw').value), bd = parseFloat($('bd').value);
+  if (!(bw > 0 && bd > 0)) return null;
+  const parcel = parcels.find(p => inside(w, p.poly));
+  if (!parcel) return null;
+  const r = placeBuilding(parcel.poly, nearestSide(parcel.poly, w), w, bw, bd, readSetbacks(), buildings.map(b => b.rect));
+  return { parcel, ...r, w: bw, d: bd };
 }
 
 function click(x, y) {
@@ -979,8 +1157,54 @@ function click(x, y) {
     if (hit) togglePick(hit.id);
     return;
   }
+  if (mode === 'measure') {
+    measurePts.push(snap(w));
+    hint('再點下一點，可連續量測。「退一點」可修正，「清除量測」重來。');
+    refresh();
+    return;
+  }
+  if (mode === 'build') {
+    const bi = buildings.findIndex(b => inside(w, b.rect));
+    if (bi >= 0) {
+      remember(); buildings = buildings.filter((_, i) => i !== bi);
+      hint('已移除建物。'); refresh();
+      return;
+    }
+    const hit = parcels.find(p => inside(w, p.poly));
+    if (!hit) { hint('請點在土地內。'); return; }
+    sel = hit.id; sideIdx = null; preview = null;
+    const g = tryPlace(w);
+    if (!g) { hint('請先在下方第③項輸入建物的面寬與深。'); refresh(); return; }
+    if (g.err === 'bounds') { hint('放不下：超出地界或不符合退縮。換個位置、縮小尺寸，或調小退縮。'); refresh(); return; }
+    if (g.err === 'overlap') { hint('和其他建物重疊了，換個位置。'); refresh(); return; }
+    remember();
+    buildings.push({ rect: g.rect, w: g.w, d: g.d, floors: readFloors() });
+    hint('已放置建物。再點土地可繼續放，點建物可移除。');
+    refresh();
+    return;
+  }
   if (mode === 'line') {
-    if (!lineStart) { lineStart = snap(w); mouse = lineStart; hint('再點一下決定終點。線要完全穿過土地。'); draw(); return; }
+    if (!lineStart) {
+      lineStart = snap(w); mouse = lineStart; lineRef = nearestEdgeDir(lineStart);
+      hint($('lineDir').value === 'free' ? '再點一下決定終點。線要完全穿過土地。' : '再點任意處確認切線（方向已固定，可看紅色虛線）。');
+      draw(); return;
+    }
+    const dir = lineDirVec();
+    if (dir) {
+      // 固定方向：通過起點的整條直線，切含起點的那幾塊土地
+      const far = 1e5, a = [lineStart[0] - dir[0] * far, lineStart[1] - dir[1] * far], b = [lineStart[0] + dir[0] * far, lineStart[1] + dir[1] * far];
+      const tol = HIT() / view.s, changes = [];
+      for (const parcel of parcels) {
+        const near = Math.min(...parcel.poly.map((q, i) => pointSeg(lineStart, q, parcel.poly[(i + 1) % parcel.poly.length])));
+        if (!inside(lineStart, parcel.poly) && near > tol) continue;
+        const r = splitPolygon(parcel.poly, a, b, false);
+        if (r.pieces.length > 1) changes.push({ parcel, pieces: r.pieces });
+      }
+      lineStart = null; lineRef = null;
+      if (changes.length) { commit(changes); hint('分割完成。'); }
+      else { hint('這條線沒有切開任何土地，起點請放在土地內或地界上。'); draw(); }
+      return;
+    }
     const end = snap(w), changes = [];
     // 起訖點略為延伸，讓點在邊界上也切得開
     const d = sub(end, lineStart), L = len(d) || 1, ext = 3 / view.s;
@@ -990,7 +1214,7 @@ function click(x, y) {
       const r = splitPolygon(parcel.poly, a, b, true);
       if (r.pieces.length > 1) changes.push({ parcel, pieces: r.pieces });
     }
-    lineStart = null;
+    lineStart = null; lineRef = null;
     if (changes.length) { commit(changes); hint('分割完成。'); }
     else { hint('沒有切開任何土地，線要從一側邊界穿到另一側。'); draw(); }
     return;
@@ -998,7 +1222,7 @@ function click(x, y) {
   // 已選土地時，點在邊上就選那條邊
   const cur = current();
   if (cur) {
-    let found = null, bd = 10;
+    let found = null, bd = HIT();
     const s = sides(cur.poly);
     cur.poly.forEach((a, i) => {
       const b = cur.poly[(i + 1) % cur.poly.length];
@@ -1031,15 +1255,19 @@ const pinchState = () => {
   const [a, b] = [...ptrs.values()];
   return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
 };
+// 觸控在畫線／量測／放建物模式：按住拖曳＝瞄準（游標在手指上方、有放大鏡），放開才確定
+const aimMode = e => e.pointerType === 'touch' && ['line', 'measure', 'build'].includes(mode) && parcels.length > 0;
+const aimWorld = a => { const w = toWorld(a.x, a.y); return mode === 'build' ? w : snap(w); };
 cv.addEventListener('pointerdown', e => {
+  lastType = e.pointerType;
   ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
   cv.setPointerCapture(e.pointerId);
   if (ptrs.size === 2) {
-    drag = null;
+    drag = null; aim = null;
     const st = pinchState();
     pinch = { d: st.d, s: view.s, w: toWorld(st.cx, st.cy) };
   } else if (ptrs.size === 1) {
-    drag = { x: e.offsetX, y: e.offsetY, vx: view.x, vy: view.y, moved: false };
+    drag = { x: e.offsetX, y: e.offsetY, vx: view.x, vy: view.y, moved: false, aim: aimMode(e) };
   }
 });
 cv.addEventListener('pointermove', e => {
@@ -1053,17 +1281,32 @@ cv.addEventListener('pointermove', e => {
   if (drag) {
     const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
     if (Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 10 : 5)) drag.moved = true;
-    if (drag.moved) { view.x = drag.vx - dx / view.s; view.y = drag.vy + dy / view.s; draw(); }
-  } else if (lineStart) { mouse = snap(toWorld(e.offsetX, e.offsetY)); draw(); }
+    if (drag.aim) {
+      if (drag.moved) { aim = { x: e.offsetX, y: e.offsetY - AIM_OFF }; mouse = aimWorld(aim); draw(); }
+    } else if (drag.moved) { view.x = drag.vx - dx / view.s; view.y = drag.vy + dy / view.s; draw(); }
+  } else if (e.pointerType !== 'touch' && (lineStart || mode === 'measure' || mode === 'build')) {
+    const w = toWorld(e.offsetX, e.offsetY);
+    mouse = mode === 'build' ? w : snap(w); draw();
+  }
 });
 const endPtr = e => {
   ptrs.delete(e.pointerId);
-  if (pinch) { if (ptrs.size < 2) pinch = null; drag = null; return; } // 縮放結束不當成點擊
-  if (e.type === 'pointerup' && drag && !drag.moved && parcels.length) click(e.offsetX, e.offsetY);
-  drag = null;
+  if (pinch) { if (ptrs.size < 2) pinch = null; drag = null; aim = null; return; } // 縮放結束不當成點擊
+  if (e.type === 'pointerup' && drag && parcels.length) {
+    if (drag.aim) {
+      const pt = drag.moved && aim ? aim : { x: e.offsetX, y: e.offsetY };
+      aim = null; drag = null; click(pt.x, pt.y); draw();
+      return;
+    }
+    if (!drag.moved) click(e.offsetX, e.offsetY);
+  }
+  const hadAim = !!aim;
+  drag = null; aim = null;
+  if (hadAim) draw();
 };
 cv.addEventListener('pointerup', endPtr);
 cv.addEventListener('pointercancel', endPtr);
+cv.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch' && mode === 'build' && mouse) { mouse = null; draw(); } });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   const w = toWorld(e.offsetX, e.offsetY);
@@ -1072,18 +1315,28 @@ cv.addEventListener('wheel', e => {
   draw();
 }, { passive: false });
 
+const MODE_BTN = { select: 'mSelect', line: 'mLine', measure: 'mMeasure', build: 'mBuild', merge: 'mMerge' };
 function setMode(m) {
   mode = m; clearSelection();
-  $('mSelect').classList.toggle('on', m === 'select');
-  $('mLine').classList.toggle('on', m === 'line');
-  $('mMerge').classList.toggle('on', m === 'merge');
+  measurePts = []; mouse = null; aim = null;
+  for (const [k, id] of Object.entries(MODE_BTN)) $(id).classList.toggle('on', k === m);
   $('mergeRow').hidden = m !== 'merge';
-  hint({ select: '請點一塊土地。', line: '點一下起點（靠近轉角會自動吸附）。', merge: '請點選要合併的相鄰土地（至少 2 塊）。' }[m]);
+  $('lineOpt').hidden = m !== 'line';
+  $('measOpt').hidden = m !== 'measure';
+  hint({
+    select: '請點一塊土地。',
+    line: '點一下起點（靠近轉角或地界會自動吸附）。',
+    measure: '點第一點開始量測，可連續點多點。',
+    build: '先在下方第③項輸入建物面寬與深（和退縮、樓層），再點土地放置；點已放的建物可移除。',
+    merge: '請點選要合併的相鄰土地（至少 2 塊）。'
+  }[m]);
   refresh();
 }
-$('mSelect').onclick = () => setMode('select');
-$('mLine').onclick = () => setMode('line');
-$('mMerge').onclick = () => setMode('merge');
+for (const [k, id] of Object.entries(MODE_BTN)) $(id).onclick = () => setMode(k);
+$('lineDir').onchange = () => { $('angWrap').hidden = $('lineDir').value !== 'angle'; lineStart = null; lineRef = null; draw(); };
+$('lineAng').oninput = draw;
+$('measBack').onclick = () => { measurePts.pop(); refresh(); };
+$('measClear').onclick = () => { measurePts = []; refresh(); };
 $('doMerge').onclick = merge;
 // 平移分割與放建物二擇一：用其中一種就清掉另一種的輸入
 const clearBuildingInput = () => { $('bw').value = ''; $('bd').value = ''; };
@@ -1094,6 +1347,15 @@ $('unit').onchange = () => updatePreview(wantsBuilding() ? 'build' : 'dist');
   $(id).oninput = () => { if (wantsBuilding()) updatePreview('build'); else refresh(); };
 });
 ['bcr', 'far'].forEach(id => { $(id).oninput = refresh; });
+$('bfl').onchange = () => {
+  const cur = current(), f = readFloors();
+  $('bfl').value = f;
+  if (!cur || !buildings.some(b => inside(center(b), cur.poly))) { refresh(); return; }
+  remember();
+  buildings = buildings.map(b => inside(center(b), cur.poly) ? { ...b, floors: f } : b);
+  refresh();
+};
+$('bfl').oninput = () => draw();
 $('useRect').onclick = () => {
   if (!maxRect) return;
   // 留 0.15 m 餘裕，避免格點誤差讓建物剛好放不下
@@ -1121,9 +1383,24 @@ $('apply').onclick = () => {
 $('undo').onclick = () => {
   const h = history.pop();
   if (!h) return;
+  future.push(snapshot());
   ({ parcels, cuts, seams, buildings, nextId } = h);
   clearSelection(); refresh();
 };
+$('redo').onclick = () => {
+  const h = future.pop();
+  if (!h) return;
+  history.push(snapshot());
+  ({ parcels, cuts, seams, buildings, nextId } = h);
+  clearSelection(); refresh();
+};
+document.addEventListener('keydown', e => {
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); $('undo').click(); }
+  else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); $('redo').click(); }
+  else if (k === 'escape') { lineStart = null; lineRef = null; aim = null; measurePts = []; refresh(); }
+});
 $('name').oninput = () => { const c = current(); if (c) { c.name = $('name').value; draw(); } };
 $('name').onchange = () => refresh();
 ['showDim', 'showArea', 'showText'].forEach(id => { $(id).onchange = draw; });
@@ -1139,16 +1416,56 @@ function exportFile(ext, make) {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
   download(new Blob([make()]), ext);
 }
-$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, { bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 }));
+$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow()));
 $('dxf').onclick = () => exportFile('.dxf', () => toDxf(parcels, buildings));
 $('csv').onclick = () => exportFile('.csv', () => toCsv(parcels, { bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 }));
 $('png').onclick = () => { if (parcels.length) cv.toBlob(blob => download(blob, '.png')); else hint('請先匯入圖檔。'); };
+
+// ===== 自動暫存（只存在這支裝置的瀏覽器，不上傳） =====
+const AUTOKEY = 'land-split-autosave-v1';
+let saveTimer = null;
+const zoningNow = () => ({ bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 });
+function autosave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (!parcels.length) return;
+    try {
+      localStorage.setItem(AUTOKEY, JSON.stringify({ t: Date.now(), name: $('fname').value, plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow()) }));
+    } catch (err) { console.warn('自動暫存失敗（容量不足或瀏覽器禁止）', err); }
+  }, 500);
+}
+function readAutosave() {
+  try {
+    const d = JSON.parse(localStorage.getItem(AUTOKEY));
+    parsePlan(d.plan); // 確認內容完整
+    return d;
+  } catch (err) { return null; }
+}
+$('restore').onclick = () => {
+  const d = readAutosave();
+  if (!d) { hint('找不到可還原的暫存。'); $('restoreRow').hidden = true; return; }
+  try { loadPlan(d.plan); $('fname').value = d.name || '分割方案'; } catch (err) { hint('暫存內容無法讀取。'); }
+};
+$('wipe').onclick = () => {
+  try { localStorage.removeItem(AUTOKEY); } catch (err) { /* 忽略 */ }
+  clearTimeout(saveTimer);
+  $('restoreRow').hidden = true;
+  hint('已清除瀏覽器暫存。之後有編輯會再重新暫存。');
+};
+(() => {
+  const d = readAutosave();
+  if (!d) return;
+  const n = parsePlan(d.plan).parcels.length;
+  $('restoreInfo').textContent = `${new Date(d.t).toLocaleString('zh-TW', { hour12: false })}・${n} 塊土地`;
+  $('restoreRow').hidden = false;
+})();
 
 function loadPlan(text) {
   const d = parsePlan(text);
   nextId = 1;
   parcels = d.parcels.map(p => ({ ...makeParcel(p.poly, p.name), color: p.color }));
-  cuts = d.cuts; texts = d.texts; seams = d.seams; buildings = d.buildings; history = [];
+  cuts = d.cuts; texts = d.texts; seams = d.seams; buildings = d.buildings; history = []; future = [];
+  $('restoreRow').hidden = true;
   $('bcr').value = d.zoning.bcr || ''; $('far').value = d.zoning.far || '';
   clearSelection(); fit(); refresh();
   hint(`已開啟方案，共 ${parcels.length} 塊土地。`);
