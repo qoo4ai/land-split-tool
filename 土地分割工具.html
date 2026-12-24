@@ -118,6 +118,8 @@
   <h2>匯出</h2>
   <div class="row">原圖座標系 <select id="datum"><option value="97">TWD97</option><option value="67">TWD67（舊圖）</option></select></div>
   <div class="row"><small>只影響 SHP：選 TWD67 會轉成 TWD97，可能有數公尺誤差。</small></div>
+  <div class="row">SHP 微調（公尺） 往東 <input type="number" id="adjE" value="0" step="0.1" style="width:5em"> 往北 <input type="number" id="adjN" value="0" step="0.1" style="width:5em"></div>
+  <div class="row"><small>套圖偏西或偏南時填正數，偏東或偏北填負數。各地偏差不同。</small></div>
   <div class="row">檔名 <input type="text" id="fname" value="分割方案" maxlength="40"></div>
   <div class="row">
     <button id="save">存方案（可再打開）</button>
@@ -607,6 +609,8 @@ const PRJ_3826 = 'PROJCS["TWD97_TM2_zone_121",GEOGCS["GCS_TWD_1997",DATUM["D_TWD
 
 // TWD67 → TWD97 固定平移（EPSG:3828 → 3826，標稱精度約 7 公尺），僅供套圖
 const to97 = parcels => parcels.map(p => ({ ...p, poly: p.poly.map(([x, y]) => [x + 828.589, y - 206.915]) }));
+// 套圖微調：整體平移
+const shift = (parcels, dx, dy) => parcels.map(p => ({ ...p, poly: p.poly.map(([x, y]) => [x + dx, y + dy]) }));
 
 function toShp(parcels) {
   const bounds = pts => [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
@@ -1516,11 +1520,14 @@ $('dxf').onclick = () => exportFile('.dxf', () => toDxf(parcels, buildings));
 $('shp').onclick = () => {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
   const base = $('fname').value.replace(/[\\/:*?"<>|]/g, '').trim() || '分割方案';
-  const old = $('datum').value === '67', out = old ? to97(parcels) : parcels;
+  const old = $('datum').value === '67';
+  const dx = Number($('adjE').value), dy = Number($('adjN').value); // 空白視為 0
+  if (![dx, dy].every(n => Math.abs(n) <= 1000)) { hint('微調值請填 -1000 到 1000 公尺。'); return; }
+  const out = shift(old ? to97(parcels) : parcels, dx, dy);
   download(new Blob([zipStore(Object.entries(toShp(out)).map(([ext, data]) => [base + '.' + ext, data]))]), '_shp.zip');
   // 本島 TWD97 的大致範圍；超出代表原圖多半不是 TWD97
   const twd97 = out.every(p => p.poly.every(([x, y]) => x > 50000 && x < 450000 && y > 2400000 && y < 2850000));
-  hint(twd97 ? `已匯出 SHP（${old ? '已由 TWD67 轉為 TWD97' : '原圖視為 TWD97'}）。請先解壓縮，再一次選取五個檔上傳。` : '已匯出 SHP，但座標不像 TWD97，上傳後位置很可能錯誤。請確認原圖座標系。');
+  hint(twd97 ? `已匯出 SHP（${old ? '已由 TWD67 轉為 TWD97' : '原圖視為 TWD97'}${dx || dy ? `，微調東 ${dx}、北 ${dy} 公尺` : ''}）。請先解壓縮，再一次選取五個檔上傳。` : '已匯出 SHP，但座標不像 TWD97，上傳後位置很可能錯誤。請確認原圖座標系。');
 };
 $('csv').onclick = () => exportFile('.csv', () => toCsv(parcels, { bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 }));
 $('png').onclick = () => { if (parcels.length) cv.toBlob(blob => download(blob, '.png')); else hint('請先匯入圖檔。'); };

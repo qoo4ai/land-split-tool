@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -160,6 +160,12 @@ assert(G.signedArea(T) > rt.w * rt.d);
   const src = [{ name: 'a', poly: [[332780.13, 2749592.17]] }], [out] = G.to97(src);
   near(out.poly[0][0], 333608.719, 0.001); near(out.poly[0][1], 2749385.255, 0.001);
   near(src[0].poly[0][0], 332780.13);
+}
+// 套圖微調：整體平移且不改原資料
+{
+  const src = [{ name: 'a', poly: [[333721.28, 2749471.92]] }], [out] = G.shift(src, 3, 3);
+  near(out.poly[0][0], 333724.28, 0.001); near(out.poly[0][1], 2749474.92, 0.001);
+  near(src[0].poly[0][0], 333721.28);
 }
 console.log('合成案例全部通過');
 
