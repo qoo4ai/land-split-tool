@@ -2031,20 +2031,27 @@ function needWhy(q, need, bcr, far) {
   if (need > lotNeed(q.foot, q.total, bcr, far) + 0.5) parts.push(`含周遭留設需 ${fmt(need, 0)}`);
   return `（${parts.join('、')}，取最大）`;
 }
-// 全區檢討：清單上所有建物（含未擺放）對整個基地的建蔽率、容積率
+// 分地檢討：建蔽率、容積率以分割後「每塊土地自己的面積」計算
 function planSummary(bcr, far) {
-  const land = parcels.reduce((t, p) => t + p.area, 0), pc = v => `${fmt(v * 100, 1)}%`;
-  const line = (title, what, sum, cap) => {
-    const head = `${title}：${what}合計 ${fmt(sum, 0)} ㎡ ÷ 基地 ${fmt(land, 0)} ㎡ ＝ ${pc(sum / land)}`;
-    if (!cap) return head + '（第④項未填上限）';
-    const rest = land * cap - sum;
-    return head + `\n　上限 ${pc(cap)}＝${fmt(land * cap, 0)} ㎡，` + (rest >= -0.5 ? `還可建 ${fmt(Math.max(rest, 0), 0)} ㎡` : `⚠ 超過 ${fmt(-rest, 0)} ㎡`);
-  };
-  const lots = plans.reduce((t, q) => t + bNeed(q, bcr, far, readSetbacks()), 0);
-  return [`全區檢討（共 ${plans.length} 棟）`,
-    line('建蔽率', '建築面積', plans.reduce((t, q) => t + q.foot, 0), bcr),
-    line('容積率', '總樓地板面積', plans.reduce((t, q) => t + q.total, 0), far),
-    ...(lots ? [`分割用地：各棟合計需 ${fmt(lots, 0)} ㎡，` + (land >= lots ? `基地尚餘 ${fmt(land - lots, 0)} ㎡` : `⚠ 基地不足 ${fmt(lots - land, 0)} ㎡`)] : [])].join('\n');
+  const pc = v => `${fmt(v * 100, 1)}%`;
+  const line = (title, sum, area, cap) => `　${title} ${fmt(sum, 0)} ÷ ${fmt(area, 0)} ＝ ${pc(sum / area)}` +
+    (!cap ? '' : sum <= area * cap + 0.5 ? `（上限 ${pc(cap)}，還可建 ${fmt(Math.max(area * cap - sum, 0), 0)} ㎡）` : `（⚠ 超過上限 ${pc(cap)}，多 ${fmt(sum - area * cap, 0)} ㎡）`);
+  const out = [], empty = [];
+  for (const p of parcels) {
+    const mine = buildings.filter(b => inside(center(b), p.poly));
+    if (!mine.length) { empty.push(p); continue; }
+    out.push(`【${p.name}】${fmt(p.area, 0)} ㎡：${mine.map(b => b.name || '建物').join('、')}`,
+      line('建蔽率', mine.reduce((t, b) => t + bFoot(b), 0), p.area, bcr),
+      line('容積率', mine.reduce((t, b) => t + bTotal(b), 0), p.area, far));
+  }
+  if (empty.length) {
+    const land = empty.reduce((t, p) => t + p.area, 0);
+    const caps = [...(bcr ? [`建築面積 ${fmt(land * bcr, 0)}`] : []), ...(far ? [`樓地板 ${fmt(land * far, 0)}`] : [])];
+    out.push(`【未建築土地】${empty.length} 塊，共 ${fmt(land, 0)} ㎡` + (caps.length ? `\n　可建上限：${caps.join('、')} ㎡` : ''));
+  }
+  const waiting = plans.filter(q => !buildings.some(b => b.pid === q.id));
+  if (waiting.length) out.push(`尚未擺放（未計入）：${waiting.map(q => q.name).join('、')}`);
+  return ['分地檢討', ...out].join('\n');
 }
 function plansUi() {
   const [bcr, far] = ratios();
@@ -2082,7 +2089,7 @@ function plansUi() {
     }));
     return row;
   }));
-  $('pbSum').textContent = plans.length && parcels.length ? planSummary(bcr, far) : '';
+  $('pbSum').textContent = (plans.length || buildings.length) && parcels.length ? planSummary(bcr, far) : '';
   $('pbTools').hidden = !selected();
   if (selected() && document.activeElement !== $('pbSelGap')) $('pbSelGap').value = selected().gap || 0;
   $('pbApplyRow').hidden = !(preview && preview.lotFor);
