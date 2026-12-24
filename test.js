@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -166,6 +166,29 @@ assert(G.signedArea(T) > rt.w * rt.d);
   const src = [{ name: 'a', poly: [[333721.28, 2749471.92]] }], [out] = G.shift(src, 3, 3);
   near(out.poly[0][0], 333724.28, 0.001); near(out.poly[0][1], 2749474.92, 0.001);
   near(src[0].poly[0][0], 333721.28);
+}
+// SHP 讀回、座標系判斷、底圖定位
+{
+  const back = G.parseShp(G.toShp([{ name: 'a', poly: face }]).shp.buffer);
+  assert.strictEqual(back.length, 1);
+  assert.strictEqual(back[0].length, face.length + 1);
+  near(Math.abs(G.signedArea(back[0].slice(0, -1))), 5000);
+  assert.throws(() => G.parseShp(new ArrayBuffer(200)));
+  assert.deepStrictEqual(G.datumOffset(back, face), [0, 0]);
+  const moved = back.map(r => r.map(([x, y]) => [x + 828.589, y - 206.915]));
+  assert.deepStrictEqual(G.datumOffset(moved, face), [-828.589, 206.915]);
+
+  // 已知縮放 0.25、轉 30°：由兩點解回，第三點也要一致
+  const k = 0.25, r = Math.PI / 6, t0 = { a: k * Math.cos(r), b: k * Math.sin(r), tx: O[0], ty: O[1] };
+  const p1 = [100, 200], p2 = [900, 650], p3 = [400, 30];
+  const t = G.solveImg(p1, G.imgToWorld(t0, p1), p2, G.imgToWorld(t0, p2));
+  [0, 1].forEach(i => near(G.imgToWorld(t, p3)[i], G.imgToWorld(t0, p3)[i], 1e-6));
+  [0, 1].forEach(i => near(G.worldToImg(t, G.imgToWorld(t, p3))[i], p3[i], 1e-6));
+  assert.strictEqual(G.solveImg(p1, [0, 0], [101, 200], [50, 0]), null);
+  const u = G.turnImg(t, p3, 2, 90); // 軸心不動、倍率與角度正確
+  [0, 1].forEach(i => near(G.imgToWorld(u, p3)[i], G.imgToWorld(t, p3)[i], 1e-6));
+  near(Math.hypot(u.a, u.b), 2 * k, 1e-9);
+  near(Math.atan2(u.b, u.a) * 180 / Math.PI, 120, 1e-6);
 }
 console.log('合成案例全部通過');
 

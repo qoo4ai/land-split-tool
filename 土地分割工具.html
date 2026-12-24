@@ -76,6 +76,22 @@
   <div class="row" id="mergeRow" hidden><button id="doMerge" class="primary" disabled>確定合併</button></div>
   <div id="info"></div>
 
+  <h2>底圖與套疊</h2>
+  <div class="row"><label>圖片 <input type="file" id="imgFile" accept="image/*"></label></div>
+  <div class="row"><label>參考 SHP（選 .shp）<input type="file" id="shpFile" accept=".shp"></label></div>
+  <div id="imgOpt" hidden>
+    <div class="row">圖片濃度 <input type="range" id="imgAlpha" min="0.1" max="1" step="0.05" value="1"></div>
+    <div class="row">土地色塊 <input type="range" id="fillAlpha" min="0" max="1" step="0.05" value="0.2"></div>
+    <div class="row"><button id="twoPt" class="primary">兩點對位</button><label><input type="checkbox" id="dragImg" checked> 拖曳＝移動圖片</label></div>
+    <div class="row">移動 <button id="imgL">←</button><button id="imgR">→</button><button id="imgU">↑</button><button id="imgD">↓</button>
+      每次 <input type="number" id="imgStep" value="0.5" min="0.05" step="0.1" style="width:5em"> m</div>
+    <div class="row">縮放 <button id="imgSm">－</button><button id="imgBig">＋</button> 旋轉 <button id="imgCcw">↺</button><button id="imgCw">↻</button>
+      <label><input type="checkbox" id="imgFine"> 細調</label></div>
+    <div class="row"><button id="imgReset">重新放置</button><button id="imgClear">移除圖片</button></div>
+    <div class="row"><small>在地圖上方選「底圖」模式可拖曳圖片、用鍵盤方向鍵微調。只移動圖片，土地座標與面積不變。圖片不會上傳，也不會暫存，重開要再選一次。</small></div>
+  </div>
+  <div class="row" id="refRow" hidden><label><input type="checkbox" id="showRef" checked> 顯示參考 SHP（紫色虛線）</label><button id="refClear">移除 SHP</button></div>
+
   <h2>② 邊界平移分割</h2>
   <div class="row">平移距離 <input type="number" id="dist" min="0" step="0.5"> 公尺</div>
   <div class="row">或指定面積 <input type="number" id="area" min="0" step="10">
@@ -136,7 +152,7 @@
 </div>
 <div id="main"><canvas id="cv"></canvas>
   <div id="bar">
-    <button id="mSelect" class="on">選取</button><button id="mLine">畫線切</button><button id="mMeasure">量測</button><button id="mBuild">放建物</button><button id="mMerge">合併</button>
+    <button id="mSelect" class="on">選取</button><button id="mLine">畫線切</button><button id="mMeasure">量測</button><button id="mBuild">放建物</button><button id="mMerge">合併</button><button id="mImg" hidden>底圖</button>
     <span class="sp"></span>
     <button id="undo" disabled>↶ 復原</button><button id="redo" disabled>↷ 重做</button><button id="fit">全圖</button>
   </div>
@@ -665,6 +681,57 @@ function toShp(parcels) {
   return { shp: new Uint8Array(shp.buffer), shx: new Uint8Array(shx.buffer), dbf, prj: enc.encode(PRJ_3826), cpg: enc.encode('UTF-8') };
 }
 
+// 讀 .shp 的面／線，回傳點列（只取幾何；不需要 shx／dbf）
+function parseShp(buf) {
+  const v = new DataView(buf), rings = [];
+  if (buf.byteLength < 100 || v.getInt32(0) !== 9994) throw new Error('not shp');
+  for (let at = 100; at + 12 <= buf.byteLength;) {
+    const size = v.getInt32(at + 4) * 2, c = at + 8, type = v.getInt32(c, true);
+    if (size < 4 || c + size > buf.byteLength) throw new Error('bad record');
+    if ([3, 5, 13, 15, 23, 25].includes(type)) {
+      const parts = v.getInt32(c + 36, true), count = v.getInt32(c + 40, true), base = c + 44 + 4 * parts;
+      if (parts < 0 || count < 0 || base + 16 * count > c + size) throw new Error('bad record');
+      for (let i = 0; i < parts; i++) {
+        const from = v.getInt32(c + 44 + 4 * i, true), to = i + 1 < parts ? v.getInt32(c + 48 + 4 * i, true) : count;
+        if (from < 0 || to > count || from > to) throw new Error('bad part');
+        const ring = [];
+        for (let k = from; k < to; k++) ring.push([v.getFloat64(base + 16 * k, true), v.getFloat64(base + 16 * k + 8, true)]);
+        if (ring.length > 1 && ring.every(q => q.every(Number.isFinite))) rings.push(ring);
+      }
+    }
+    at = c + size;
+  }
+  return rings;
+}
+// SHP 可能是 TWD97、圖面是 TWD67（或相反）：挑中心最接近圖面的那個固定平移
+function datumOffset(rings, pts) {
+  if (!pts.length) return [0, 0];
+  const mid = q => [0, 1].map(i => (Math.min(...q.map(a => a[i])) + Math.max(...q.map(a => a[i]))) / 2);
+  const a = mid(rings.flat()), b = mid(pts);
+  const gap = d => Math.hypot(a[0] + d[0] - b[0], a[1] + d[1] - b[1]);
+  return [[0, 0], [-828.589, 206.915], [828.589, -206.915]].reduce((best, d) => gap(d) < gap(best) - 100 ? d : best);
+}
+// 底圖定位：像素 (u,v)（v 向下）→ 公尺座標。X = tx + a·u + b·v，Y = ty + b·u − a·v
+const imgToWorld = (t, [u, v]) => [t.tx + t.a * u + t.b * v, t.ty + t.b * u - t.a * v];
+const worldToImg = (t, [x, y]) => {
+  const dx = x - t.tx, dy = y - t.ty, k = t.a * t.a + t.b * t.b;
+  return [(t.a * dx + t.b * dy) / k, (t.b * dx - t.a * dy) / k];
+};
+// 兩組「圖上像素 → 應在位置」解出縮放、旋轉、平移；兩點太近回傳 null
+function solveImg(p1, w1, p2, w2) {
+  const du = p2[0] - p1[0], dv = p2[1] - p1[1], k = du * du + dv * dv;
+  const dx = w2[0] - w1[0], dy = w2[1] - w1[1];
+  if (k < 100 || Math.hypot(dx, dy) < 0.5) return null;
+  const a = (du * dx - dv * dy) / k, b = (du * dy + dv * dx) / k;
+  return { a, b, tx: w1[0] - a * p1[0] - b * p1[1], ty: w1[1] - b * p1[0] + a * p1[1] };
+}
+// 以像素點 c 為軸心縮放 f 倍、逆時針轉 deg 度
+function turnImg(t, c, f, deg) {
+  const r = deg * Math.PI / 180, cos = Math.cos(r) * f, sin = Math.sin(r) * f;
+  const a = t.a * cos - t.b * sin, b = t.a * sin + t.b * cos, [x, y] = imgToWorld(t, c);
+  return { a, b, tx: x - a * c[0] - b * c[1], ty: y - b * c[0] + a * c[1] };
+}
+
 // 只打包不壓縮的 ZIP，讓五個檔一次下載
 function zipStore(files) {
   const crc = b => {
@@ -790,6 +857,7 @@ const HIT = () => lastType === 'touch' ? 18 : 10;
 const center = b => [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2];
 const readFloors = () => Math.max(1, Math.min(200, Math.round(parseFloat($('bfl').value) || 1)));
 let view = { x: 0, y: 0, s: 1 };
+let under = null, refRings = [], align = null; // 底圖 {bmp,t}、參考 SHP、兩點對位進度
 
 const toScreen = p => [(p[0] - view.x) * view.s, (view.y - p[1]) * view.s];
 const toWorld = (x, y) => [x / view.s + view.x, view.y - y / view.s];
@@ -810,13 +878,15 @@ function load(text) {
   parcels = faces.map(f => makeParcel(f));
   texts = d.texts; cuts = []; seams = []; buildings = []; history = []; future = [];
   $('restoreRow').hidden = true;
+  clearOverlay();
   clearSelection(); fit(); refresh();
   hint(`已載入 ${parcels.length} 塊土地。請點一塊土地。`);
 }
 
 function fit() {
-  if (!parcels.length) return;
-  const pts = parcels.flatMap(p => p.poly), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const pts = parcels.length ? parcels.flatMap(p => p.poly) : refRings.flat();
+  if (!pts.length) return;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
   const s = 0.9 * Math.min(cv.clientWidth / w, cv.clientHeight / h);
   view = { s, x: Math.min(...xs) - (cv.clientWidth / s - w) / 2, y: Math.max(...ys) + (cv.clientHeight / s - h) / 2 };
@@ -956,13 +1026,29 @@ function draw() {
   const ratio = window.devicePixelRatio || 1;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.clientWidth, cv.clientHeight);
+  if (under) {
+    const { a, b, tx, ty } = under.t, [ox, oy] = toScreen([tx, ty]);
+    ctx.save();
+    ctx.globalAlpha = Number($('imgAlpha').value);
+    ctx.transform(a * view.s, -b * view.s, b * view.s, a * view.s, ox, oy);
+    ctx.drawImage(under.bmp, 0, 0);
+    ctx.restore();
+  }
   for (const p of parcels) {
     path(p.poly); ctx.closePath();
+    ctx.globalAlpha = under ? Number($('fillAlpha').value) : 1;
     ctx.fillStyle = p.color; ctx.fill();
+    ctx.globalAlpha = 1;
+    if (under) { ctx.lineWidth = 4; ctx.strokeStyle = '#fff'; ctx.stroke(); } // 白邊讓線在照片上看得清楚
     const on = p.id === sel || picked.has(p.id);
     ctx.lineWidth = on ? 3 : 1.2;
     ctx.strokeStyle = on ? '#1f5fbf' : '#333';
     ctx.stroke();
+  }
+  if (refRings.length && $('showRef').checked) {
+    ctx.strokeStyle = '#8b1fc4'; ctx.lineWidth = 2; ctx.setLineDash([9, 4]);
+    refRings.forEach(r => { path(r); ctx.stroke(); });
+    ctx.setLineDash([]);
   }
   // 合併前的原地界
   ctx.strokeStyle = '#777'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
@@ -1029,6 +1115,11 @@ function draw() {
   if (mode === 'build' && mouse && (lastType !== 'touch' || aim)) {
     const g = tryPlace(mouse);
     if (g) drawBuilding({ rect: g.rect, w: g.w, d: g.d, floors: readFloors() }, g.err ? 'bad' : 'ok');
+  }
+  if (align) for (const q of [align.p1 && imgToWorld(under.t, align.p1), align.p && imgToWorld(under.t, align.p)]) if (q) {
+    const [x, y] = toScreen(q);
+    ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, 7);
+    ctx.moveTo(x - 12, y); ctx.lineTo(x + 12, y); ctx.moveTo(x, y - 12); ctx.lineTo(x, y + 12); ctx.stroke();
   }
   drawAim();
 }
@@ -1366,7 +1457,8 @@ cv.addEventListener('pointerdown', e => {
     const st = pinchState();
     pinch = { d: st.d, s: view.s, w: toWorld(st.cx, st.cy) };
   } else if (ptrs.size === 1) {
-    drag = { x: e.offsetX, y: e.offsetY, vx: view.x, vy: view.y, moved: false, aim: aimMode(e) };
+    drag = { x: e.offsetX, y: e.offsetY, vx: view.x, vy: view.y, moved: false, aim: aimMode(e),
+      img: mode === 'img' && under && !align && $('dragImg').checked ? under.t : null };
   }
 });
 cv.addEventListener('pointermove', e => {
@@ -1382,6 +1474,8 @@ cv.addEventListener('pointermove', e => {
     if (Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 10 : 5)) drag.moved = true;
     if (drag.aim) {
       if (drag.moved) { aim = { x: e.offsetX, y: e.offsetY - AIM_OFF }; mouse = aimWorld(aim); draw(); }
+    } else if (drag.img) {
+      if (drag.moved) { under.t = { ...drag.img, tx: drag.img.tx + dx / view.s, ty: drag.img.ty - dy / view.s }; draw(); }
     } else if (drag.moved) { view.x = drag.vx - dx / view.s; view.y = drag.vy + dy / view.s; draw(); }
   } else if (e.pointerType !== 'touch' && (lineStart || mode === 'measure' || mode === 'build')) {
     const w = toWorld(e.offsetX, e.offsetY);
@@ -1391,7 +1485,9 @@ cv.addEventListener('pointermove', e => {
 const endPtr = e => {
   ptrs.delete(e.pointerId);
   if (pinch) { if (ptrs.size < 2) pinch = null; drag = null; aim = null; return; } // 縮放結束不當成點擊
-  if (e.type === 'pointerup' && drag && parcels.length) {
+  if (e.type === 'pointerup' && drag && align) {
+    if (!drag.moved) alignClick(e.offsetX, e.offsetY);
+  } else if (e.type === 'pointerup' && drag && parcels.length && mode !== 'img') {
     if (drag.aim) {
       const pt = drag.moved && aim ? aim : { x: e.offsetX, y: e.offsetY };
       aim = null; drag = null; click(pt.x, pt.y); draw();
@@ -1414,9 +1510,9 @@ cv.addEventListener('wheel', e => {
   draw();
 }, { passive: false });
 
-const MODE_BTN = { select: 'mSelect', line: 'mLine', measure: 'mMeasure', build: 'mBuild', merge: 'mMerge' };
+const MODE_BTN = { select: 'mSelect', line: 'mLine', measure: 'mMeasure', build: 'mBuild', merge: 'mMerge', img: 'mImg' };
 function setMode(m) {
-  mode = m; clearSelection();
+  mode = m; clearSelection(); align = null;
   measurePts = []; mouse = null; aim = null;
   for (const [k, id] of Object.entries(MODE_BTN)) $(id).classList.toggle('on', k === m);
   $('mergeRow').hidden = m !== 'merge';
@@ -1427,7 +1523,8 @@ function setMode(m) {
     line: '點一下起點（靠近轉角或地界會自動吸附）。',
     measure: '點第一點開始量測，可連續點多點。',
     build: '先在下方第③項輸入建物面寬與深（和退縮、樓層），再點土地放置；點已放的建物可移除。',
-    merge: '請點選要合併的相鄰土地（至少 2 塊）。'
+    merge: '請點選要合併的相鄰土地（至少 2 塊）。',
+    img: '拖曳移動圖片，或按「兩點對位」。滾輪仍可縮放畫面。'
   }[m]);
   refresh();
 }
@@ -1498,7 +1595,8 @@ document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); $('undo').click(); }
   else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); $('redo').click(); }
-  else if (k === 'escape') { lineStart = null; lineRef = null; aim = null; measurePts = []; refresh(); }
+  else if (mode === 'img' && under && k.startsWith('arrow')) { e.preventDefault(); nudge(...{ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1] }[k]); }
+  else if (k === 'escape') { align = null; lineStart = null; lineRef = null; aim = null; measurePts = []; refresh(); }
 });
 $('name').oninput = () => { const c = current(); if (c) { c.name = $('name').value; draw(); } };
 $('name').onchange = () => refresh();
@@ -1577,6 +1675,7 @@ function loadPlan(text) {
   parcels = d.parcels.map(p => ({ ...makeParcel(p.poly, p.name), color: p.color }));
   cuts = d.cuts; texts = d.texts; seams = d.seams; buildings = d.buildings; history = []; future = [];
   $('restoreRow').hidden = true;
+  clearOverlay();
   $('bcr').value = d.zoning.bcr || ''; $('far').value = d.zoning.far || '';
   clearSelection(); fit(); refresh();
   hint(`已開啟方案，共 ${parcels.length} 塊土地。`);
@@ -1597,6 +1696,107 @@ $('file').onchange = async e => {
     $('fname').value = f.name.replace(/\.[^.]+$/, '').slice(0, 40);
     if (!isPlan) $('fname').value += '_分割';
   } catch (err) { console.error(err); hint('讀取失敗：這個檔案無法解析。'); }
+};
+// ===== 底圖與參考 SHP（只在本機瀏覽器處理） =====
+const worldPts = () => parcels.length ? parcels.flatMap(p => p.poly) : refRings.flat();
+const imgCenter = () => [under.bmp.width / 2, under.bmp.height / 2];
+function placeImage(bmp) {
+  // 初始放在土地範圍正中、大小略大於土地，再由使用者對位
+  const pts = worldPts(), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = 1.2 * Math.max((x1 - x0) / bmp.width, (y1 - y0) / bmp.height) || 1;
+  return { a: k, b: 0, tx: (x0 + x1 - k * bmp.width) / 2, ty: (y0 + y1 + k * bmp.height) / 2 };
+}
+function overlayUi() {
+  $('imgOpt').hidden = $('mImg').hidden = !under;
+  $('refRow').hidden = !refRings.length;
+}
+function removeImage() {
+  if (under) under.bmp.close();
+  under = null; align = null;
+  if (mode === 'img') setMode('select');
+  overlayUi(); draw();
+}
+function clearOverlay() { refRings = []; removeImage(); }
+function nudge(ex, ny) {
+  const step = Math.min(Math.abs(Number($('imgStep').value)) || 0.5, 1000);
+  under.t = { ...under.t, tx: under.t.tx + ex * step, ty: under.t.ty + ny * step };
+  draw();
+}
+const turn = (f, deg) => { under.t = turnImg(under.t, imgCenter(), f, deg); draw(); };
+const fine = () => $('imgFine').checked;
+function alignClick(x, y) {
+  const w = toWorld(x, y);
+  if (!align.p) { // 先點圖片上的特徵點
+    const q = worldToImg(under.t, w);
+    if (q[0] < 0 || q[1] < 0 || q[0] > under.bmp.width || q[1] > under.bmp.height) { hint('這裡不在圖片上，請點圖片上的轉角。'); return; }
+    align.p = q;
+    hint(`第 ${align.p1 ? 2 : 1} 點：再點它「應該在」的土地轉角（靠近會吸附）。`);
+  } else { // 再點地界上的正確位置
+    let target = w, best = HIT();
+    for (const q of [...parcels.flatMap(p => p.poly), ...($('showRef').checked ? refRings.flat() : [])]) {
+      const d = Math.hypot(...sub(toScreen(q), [x, y]));
+      if (d < best) { best = d; target = q; }
+    }
+    if (!align.p1) {
+      const now = imgToWorld(under.t, align.p); // 先平移讓第一點重合
+      under.t = { ...under.t, tx: under.t.tx + target[0] - now[0], ty: under.t.ty + target[1] - now[1] };
+      align = { p1: align.p, w1: target };
+      hint('第一點已對上。接著點圖片上的第二個轉角（離第一點越遠越準）。');
+    } else {
+      const t = solveImg(align.p1, align.w1, align.p, target);
+      if (!t) { align.p = null; hint('兩點太近，請重點圖片上較遠的第二個轉角。'); draw(); return; }
+      under.t = t; align = null;
+      hint('對位完成。可再用方向鍵、縮放、旋轉細調。');
+    }
+  }
+  draw();
+}
+$('twoPt').onclick = () => {
+  setMode('img');
+  align = {};
+  hint('第 1 點：先點「圖片上」一個認得出的轉角。（按 Esc 取消）');
+  draw();
+};
+$('imgL').onclick = () => nudge(-1, 0); $('imgR').onclick = () => nudge(1, 0);
+$('imgU').onclick = () => nudge(0, 1); $('imgD').onclick = () => nudge(0, -1);
+$('imgSm').onclick = () => turn(1 / (fine() ? 1.002 : 1.02), 0);
+$('imgBig').onclick = () => turn(fine() ? 1.002 : 1.02, 0);
+$('imgCcw').onclick = () => turn(1, fine() ? 0.1 : 1);
+$('imgCw').onclick = () => turn(1, fine() ? -0.1 : -1);
+$('imgReset').onclick = () => { under.t = placeImage(under.bmp); align = null; draw(); };
+$('imgClear').onclick = removeImage;
+['imgAlpha', 'fillAlpha'].forEach(id => { $(id).oninput = draw; });
+$('showRef').onchange = draw;
+$('refClear').onclick = () => { refRings = []; overlayUi(); draw(); };
+$('imgFile').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!worldPts().length) { hint('請先匯入 DXF／方案或參考 SHP，再加圖片。'); return; }
+  if (f.size > 30e6) { hint('圖片超過 30MB，請縮小後再選。'); return; }
+  try {
+    const bmp = await createImageBitmap(f);
+    removeImage();
+    under = { bmp, t: placeImage(bmp) };
+    overlayUi(); setMode('img');
+    hint('圖片已放上。按「兩點對位」最快，或直接拖曳。');
+  } catch (err) { console.error(err); hint('這個圖片無法讀取，請改用 PNG 或 JPG。'); }
+};
+$('shpFile').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 5e6) { hint('SHP 超過 5MB。'); return; }
+  try {
+    const rings = parseShp(await f.arrayBuffer());
+    if (!rings.length) { hint('這個 SHP 沒有面或線（只支援面、線圖層）。'); return; }
+    const [dx, dy] = datumOffset(rings, parcels.flatMap(p => p.poly));
+    refRings = rings.map(r => r.map(([x, y]) => [x + dx, y + dy]));
+    overlayUi();
+    if (parcels.length) draw(); else fit();
+    hint(`已載入參考 SHP（${rings.length} 個圖形）。${dx ? '已依圖面座標系做 TWD67／TWD97 換算。' : ''}`);
+  } catch (err) { console.error(err); hint('SHP 無法解析，請確認選的是 .shp 檔。'); }
 };
 function resize() {
   const ratio = window.devicePixelRatio || 1;
