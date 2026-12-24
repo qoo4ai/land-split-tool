@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -154,6 +154,12 @@ assert(G.signedArea(T) > rt.w * rt.d);
     near(G.signedArea(ring.slice(0, -1)), -G.signedArea(parts[i].poly));
   }
   if (process.env.SHP_OUT) fs.writeFileSync(process.env.SHP_OUT, G.zipStore(Object.entries(f).map(([e, b]) => ['測試.' + e, b])));
+}
+// TWD67 → TWD97：對照 pyproj 的結果，且不改到原資料
+{
+  const src = [{ name: 'a', poly: [[332780.13, 2749592.17]] }], [out] = G.to97(src);
+  near(out.poly[0][0], 333608.719, 0.001); near(out.poly[0][1], 2749385.255, 0.001);
+  near(src[0].poly[0][0], 332780.13);
 }
 console.log('合成案例全部通過');
 
