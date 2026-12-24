@@ -2025,6 +2025,27 @@ const ERR_TEXT = { outside: '不在土地內', bounds: '超出地界或退縮', 
 const selected = () => buildings.find(b => b.id === bsel);
 const statusOf = b => buildingStatus(b, parcels, buildings.filter(o => o.id !== b.id), readSetbacks());
 
+// 單棟所需土地是由哪個條件決定
+function needWhy(q, need, bcr, far) {
+  const parts = [...(bcr ? [`建蔽率需 ${fmt(q.foot / bcr, 0)}`] : []), ...(far ? [`容積率需 ${fmt(q.total / far, 0)}`] : [])];
+  if (need > lotNeed(q.foot, q.total, bcr, far) + 0.5) parts.push(`含周遭留設需 ${fmt(need, 0)}`);
+  return `（${parts.join('、')}，取最大）`;
+}
+// 全區檢討：清單上所有建物（含未擺放）對整個基地的建蔽率、容積率
+function planSummary(bcr, far) {
+  const land = parcels.reduce((t, p) => t + p.area, 0), pc = v => `${fmt(v * 100, 1)}%`;
+  const line = (title, what, sum, cap) => {
+    const head = `${title}：${what}合計 ${fmt(sum, 0)} ㎡ ÷ 基地 ${fmt(land, 0)} ㎡ ＝ ${pc(sum / land)}`;
+    if (!cap) return head + '（第④項未填上限）';
+    const rest = land * cap - sum;
+    return head + `\n　上限 ${pc(cap)}＝${fmt(land * cap, 0)} ㎡，` + (rest >= -0.5 ? `還可建 ${fmt(Math.max(rest, 0), 0)} ㎡` : `⚠ 超過 ${fmt(-rest, 0)} ㎡`);
+  };
+  const lots = plans.reduce((t, q) => t + bNeed(q, bcr, far, readSetbacks()), 0);
+  return [`全區檢討（共 ${plans.length} 棟）`,
+    line('建蔽率', '建築面積', plans.reduce((t, q) => t + q.foot, 0), bcr),
+    line('容積率', '總樓地板面積', plans.reduce((t, q) => t + q.total, 0), far),
+    ...(lots ? [`分割用地：各棟合計需 ${fmt(lots, 0)} ㎡，` + (land >= lots ? `基地尚餘 ${fmt(land - lots, 0)} ㎡` : `⚠ 基地不足 ${fmt(lots - land, 0)} ㎡`)] : [])].join('\n');
+}
 function plansUi() {
   const [bcr, far] = ratios();
   const button = (text, run) => { const b = document.createElement('button'); b.textContent = text; b.onclick = run; return b; };
@@ -2045,7 +2066,7 @@ function plansUi() {
     info.style.flex = '1';
     info.textContent = `${q.name}：建築 ${fmt(q.foot, 0)}／樓地板 ${fmt(q.total, 0)} ㎡，${Math.ceil(q.total / q.foot - 1e-9)} 層` +
       (q.gap ? `，留設 ${q.gap} m` : '') +
-      `，所需土地 ${need ? fmt(need, 0) + ' ㎡' : '（請填建蔽率、容積率）'}・${state}`;
+      `，所需土地 ${need ? fmt(need, 0) + ' ㎡' + needWhy(q, need, bcr, far) : '（請填建蔽率、容積率）'}・${state}`;
     if (b && b.id === bsel) info.style.fontWeight = 'bold';
     row.append(info, button(b ? '選取' : '擺放', () => {
       if (!parcels.length) { hint('請先匯入圖檔。'); return; }
@@ -2061,11 +2082,7 @@ function plansUi() {
     }));
     return row;
   }));
-  const need = plans.reduce((t, q) => t + bNeed(q, bcr, far, readSetbacks()), 0);
-  const land = parcels.reduce((t, p) => t + p.area, 0);
-  $('pbSum').textContent = plans.length && need
-    ? `共 ${plans.length} 棟，所需土地合計 ${fmt(need, 0)} ㎡；基地 ${fmt(land, 0)} ㎡，` + (land >= need ? `剩 ${fmt(land - need, 0)} ㎡` : `⚠ 不足 ${fmt(need - land, 0)} ㎡`)
-    : '';
+  $('pbSum').textContent = plans.length && parcels.length ? planSummary(bcr, far) : '';
   $('pbTools').hidden = !selected();
   if (selected() && document.activeElement !== $('pbSelGap')) $('pbSelGap').value = selected().gap || 0;
   $('pbApplyRow').hidden = !(preview && preview.lotFor);
