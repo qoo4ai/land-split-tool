@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -139,6 +139,21 @@ assert(G.signedArea(T) > rt.w * rt.d);
   { const ns = G.nearestSide(sq, c(15, 1)); near(ns.a[1], O[1]); near(ns.b[1], O[1]); }
   assert.strictEqual(G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: sq }], [], [], [], [{ ...ok, w: 10, d: 6, floors: 3 }])).buildings[0].floors, 3);
   assert.strictEqual(G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: sq }], [], [], [], [{ ...ok, w: 10, d: 6 }])).buildings[0].floors, 1);
+}
+// SHP：長度欄位、外環順時針、面積欄位
+{
+  const f = G.toShp(parts), v = new DataView(f.shp.buffer), x = new DataView(f.shx.buffer), d = new DataView(f.dbf.buffer);
+  assert.strictEqual(v.getInt32(24) * 2, f.shp.length);
+  assert.strictEqual(x.getInt32(24) * 2, f.shx.length);
+  assert.strictEqual(d.getUint32(4, true), 2);
+  assert.strictEqual(f.dbf.length, d.getUint16(8, true) + 2 * d.getUint16(10, true) + 1);
+  for (let i = 0; i < 2; i++) {
+    const c = x.getInt32(100 + 8 * i) * 2 + 8, n = v.getInt32(c + 40, true);
+    const ring = Array.from({ length: n }, (_, k) => [v.getFloat64(c + 48 + 16 * k, true), v.getFloat64(c + 56 + 16 * k, true)]);
+    assert.deepStrictEqual(ring[0], ring[n - 1]);
+    near(G.signedArea(ring.slice(0, -1)), -G.signedArea(parts[i].poly));
+  }
+  if (process.env.SHP_OUT) fs.writeFileSync(process.env.SHP_OUT, G.zipStore(Object.entries(f).map(([e, b]) => ['測試.' + e, b])));
 }
 console.log('合成案例全部通過');
 

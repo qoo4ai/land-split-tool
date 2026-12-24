@@ -120,6 +120,7 @@
   <div class="row">
     <button id="save">存方案（可再打開）</button>
     <button id="dxf">DXF（給 CAD）</button>
+    <button id="shp">SHP（給圖台）</button>
     <button id="csv">面積表（Excel）</button>
     <button id="png">圖片</button>
   </div>
@@ -597,6 +598,95 @@ function toCsv(parcels, zoning = {}) {
   }
   rows.push(['合計', total.toFixed(2), (total * PING).toFixed(2), '', ...(bcr ? [(total * bcr).toFixed(2)] : []), ...(far ? [(total * far).toFixed(2)] : [])]);
   return '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+// Shapefile：回傳 { shp, shx, dbf, prj, cpg }。座標沿用原圖，prj 固定標示 TWD97 TM2（EPSG:3826）
+const PRJ_3826 = 'PROJCS["TWD97_TM2_zone_121",GEOGCS["GCS_TWD_1997",DATUM["D_TWD_1997",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",250000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",121.0],PARAMETER["Scale_Factor",0.9999],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]';
+
+function toShp(parcels) {
+  const bounds = pts => [Math.min(...pts.map(p => p[0])), Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[0])), Math.max(...pts.map(p => p[1]))];
+  // 規格要求外環順時針，且首尾同點
+  const rings = parcels.map(({ poly }) => {
+    const r = signedArea(poly) > 0 ? [...poly].reverse() : [...poly];
+    return [...r, r[0]];
+  });
+  const sizes = rings.map(r => 48 + 16 * r.length);
+  const file = bytes => {
+    const v = new DataView(new ArrayBuffer(bytes));
+    v.setInt32(0, 9994); v.setInt32(24, bytes / 2); v.setInt32(28, 1000, true); v.setInt32(32, 5, true);
+    bounds(rings.flat()).forEach((n, i) => v.setFloat64(36 + 8 * i, n, true));
+    return v;
+  };
+  const shp = file(sizes.reduce((s, n) => s + 8 + n, 100)), shx = file(100 + 8 * rings.length);
+  let at = 100;
+  rings.forEach((r, i) => {
+    shx.setInt32(100 + 8 * i, at / 2); shx.setInt32(104 + 8 * i, sizes[i] / 2);
+    shp.setInt32(at, i + 1); shp.setInt32(at + 4, sizes[i] / 2);
+    const c = at + 8;
+    shp.setInt32(c, 5, true);
+    bounds(r).forEach((n, k) => shp.setFloat64(c + 4 + 8 * k, n, true));
+    shp.setInt32(c + 36, 1, true); shp.setInt32(c + 40, r.length, true); shp.setInt32(c + 44, 0, true);
+    r.forEach((p, k) => { shp.setFloat64(c + 48 + 16 * k, p[0], true); shp.setFloat64(c + 56 + 16 * k, p[1], true); });
+    at = c + sizes[i];
+  });
+
+  const fields = [['NAME', 'C', 80, 0], ['AREA_M2', 'N', 18, 2], ['AREA_PING', 'N', 18, 2]];
+  const head = 33 + 32 * fields.length, rec = fields.reduce((s, f) => s + f[2], 1);
+  const dbf = new Uint8Array(head + rec * parcels.length + 1), dv = new DataView(dbf.buffer), enc = new TextEncoder();
+  const now = new Date();
+  dbf.set([3, now.getFullYear() - 1900, now.getMonth() + 1, now.getDate()]);
+  dv.setUint32(4, parcels.length, true); dv.setUint16(8, head, true); dv.setUint16(10, rec, true);
+  fields.forEach(([name, type, size, dec], i) => {
+    const o = 32 + 32 * i;
+    dbf.set(enc.encode(name), o); dbf[o + 11] = type.charCodeAt(0); dbf[o + 16] = size; dbf[o + 17] = dec;
+  });
+  dbf[head - 1] = 0x0D;
+  dbf.fill(0x20, head);
+  parcels.forEach(({ name, poly }, i) => {
+    let o = head + rec * i + 1;
+    const a = Math.abs(signedArea(poly));
+    [name, a, a * PING].forEach((val, k) => {
+      const [, type, size] = fields[k];
+      const b = type === 'C' ? enc.encode(val).subarray(0, size) : enc.encode(val.toFixed(2).padStart(size));
+      dbf.set(b, o); o += size;
+    });
+  });
+  dbf[dbf.length - 1] = 0x1A;
+
+  return { shp: new Uint8Array(shp.buffer), shx: new Uint8Array(shx.buffer), dbf, prj: enc.encode(PRJ_3826), cpg: enc.encode('UTF-8') };
+}
+
+// 只打包不壓縮的 ZIP，讓五個檔一次下載
+function zipStore(files) {
+  const crc = b => {
+    let c = ~0;
+    for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+    return ~c >>> 0;
+  };
+  const rec = (size, put) => { const v = new DataView(new ArrayBuffer(size)); put(v); return new Uint8Array(v.buffer); };
+  const local = [], central = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const n = new TextEncoder().encode(name), sum = crc(data);
+    // 版本、UTF-8 檔名旗標、不壓縮、日期 1980-01-01、CRC、大小、檔名長度
+    const common = (v, o) => {
+      v.setUint16(o, 20, true); v.setUint16(o + 2, 0x800, true); v.setUint16(o + 8, 0x21, true);
+      v.setUint32(o + 10, sum, true); v.setUint32(o + 14, data.length, true); v.setUint32(o + 18, data.length, true);
+      v.setUint16(o + 22, n.length, true);
+    };
+    local.push(rec(30, v => { v.setUint32(0, 0x04034b50, true); common(v, 4); }), n, data);
+    central.push(rec(46, v => { v.setUint32(0, 0x02014b50, true); v.setUint16(4, 20, true); common(v, 6); v.setUint32(42, offset, true); }), n);
+    offset += 30 + n.length + data.length;
+  }
+  const size = central.reduce((s, b) => s + b.length, 0);
+  const end = rec(22, v => {
+    v.setUint32(0, 0x06054b50, true); v.setUint16(8, files.length, true); v.setUint16(10, files.length, true);
+    v.setUint32(12, size, true); v.setUint32(16, offset, true);
+  });
+  const parts = [...local, ...central, end], out = new Uint8Array(offset + size + 22);
+  let at = 0;
+  for (const b of parts) { out.set(b, at); at += b.length; }
+  return out;
 }
 
 const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}) => JSON.stringify({
@@ -1418,6 +1508,14 @@ function exportFile(ext, make) {
 }
 $('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow()));
 $('dxf').onclick = () => exportFile('.dxf', () => toDxf(parcels, buildings));
+$('shp').onclick = () => {
+  if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+  const base = $('fname').value.replace(/[\\/:*?"<>|]/g, '').trim() || '分割方案';
+  download(new Blob([zipStore(Object.entries(toShp(parcels)).map(([ext, data]) => [base + '.' + ext, data]))]), '_shp.zip');
+  // 本島 TWD97 的大致範圍；超出代表原圖多半不是 TWD97
+  const twd97 = parcels.every(p => p.poly.every(([x, y]) => x > 50000 && x < 450000 && y > 2400000 && y < 2850000));
+  hint(twd97 ? '已匯出 SHP。請先解壓縮，再一次選取五個檔上傳。' : '已匯出 SHP，但座標不像 TWD97，上傳後位置很可能錯誤。請確認原圖座標系。');
+};
 $('csv').onclick = () => exportFile('.csv', () => toCsv(parcels, { bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 }));
 $('png').onclick = () => { if (parcels.length) cv.toBlob(blob => download(blob, '.png')); else hint('請先匯入圖檔。'); };
 
