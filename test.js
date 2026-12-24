@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -189,6 +189,16 @@ assert(G.signedArea(T) > rt.w * rt.d);
   [0, 1].forEach(i => near(G.imgToWorld(u, p3)[i], G.imgToWorld(t, p3)[i], 1e-6));
   near(Math.hypot(u.a, u.b), 2 * k, 1e-9);
   near(Math.atan2(u.b, u.a) * 180 / Math.PI, 120, 1e-6);
+}
+// 專案檔檢查
+{
+  const plan = G.toPlan([{ name: 'a', color: '#cfe3ff', poly: face }], [], [], [], [], { bcr: 0, far: 0 });
+  const img = { type: 'image/png', data: 'AAAA', t: { a: 1, b: 0, tx: 2, ty: 3 } };
+  const make = extra => JSON.stringify({ kind: 'land-project', name: 'n', plan, img, refRings: [], ...extra });
+  assert.strictEqual(G.parseProject(make()).img.t.ty, 3);
+  assert.strictEqual(G.parseProject(make({ img: null })).img, null);
+  for (const bad of [{ kind: 'x' }, { plan: '{}' }, { refRings: [[[1, 'a'], [2, 3]]] }, { img: { ...img, type: 'text/html' } }, { img: { ...img, t: { a: 0, b: 0, tx: 0, ty: 0 } } }])
+    assert.throws(() => G.parseProject(make(bad)));
 }
 console.log('合成案例全部通過');
 

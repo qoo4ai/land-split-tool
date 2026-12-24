@@ -54,7 +54,11 @@
 <h1 id="top">土地規劃工具</h1>
 <div id="wrap">
 <div id="side">
-  <h2 style="margin-top:0">匯入（DXF 圖檔或之前存的方案）</h2>
+  <h2 style="margin-top:0">我的專案（存在這台裝置）</h2>
+  <div class="row"><input type="text" id="pname" maxlength="40" placeholder="專案名稱" style="width:180px"><button id="pSave" class="primary">存專案</button><button id="pExport">匯出專案檔</button></div>
+  <div id="plist"></div>
+  <div class="row"><small>包含土地、分割結果、底圖、對位和參考 SHP。清除瀏覽器資料會一併刪掉，重要的請另外「匯出專案檔」；要開專案檔，用下面的匯入。</small></div>
+  <h2>匯入（DXF、方案檔或專案檔）</h2>
   <div class="row"><input type="file" id="file"></div>
   <div class="row" id="restoreRow" hidden><button id="restore" class="primary">繼續上次的方案</button><small id="restoreInfo"></small></div>
   <div id="hint">請先選擇 DXF 圖檔或方案檔（底圖可先放、後放都行）。</div>
@@ -731,6 +735,26 @@ function turnImg(t, c, f, deg) {
   const r = deg * Math.PI / 180, cos = Math.cos(r) * f, sin = Math.sin(r) * f;
   const a = t.a * cos - t.b * sin, b = t.a * sin + t.b * cos, [x, y] = imgToWorld(t, c);
   return { a, b, tx: x - a * c[0] - b * c[1], ty: y - b * c[0] + a * c[1] };
+}
+
+// 專案檔＝方案＋底圖＋對位＋參考 SHP；內容來自外部檔案，逐欄檢查
+function parseProject(text) {
+  const d = JSON.parse(text);
+  if (!d || d.kind !== 'land-project' || typeof d.plan !== 'string') throw new Error('not project');
+  parsePlan(d.plan);
+  const num = Number.isFinite, pt = q => Array.isArray(q) && q.length === 2 && q.every(num);
+  const refRings = d.refRings || [];
+  if (!Array.isArray(refRings) || !refRings.every(r => Array.isArray(r) && r.length > 1 && r.every(pt))) throw new Error('bad ref');
+  let img = null;
+  if (d.img) {
+    const { type, data, t } = d.img;
+    if (!/^image\/[\w.+-]+$/.test(type) || typeof data !== 'string' || !t || ![t.a, t.b, t.tx, t.ty].every(num) || !(t.a || t.b)) throw new Error('bad image');
+    img = { type, data, t: { a: t.a, b: t.b, tx: t.tx, ty: t.ty } };
+  }
+  const alpha = (v, def) => num(v) && v >= 0 && v <= 1 ? v : def;
+  return { name: String(d.name || '').slice(0, 40), plan: d.plan, img, refRings,
+    showImg: d.showImg !== false, imgAlpha: alpha(d.imgAlpha, 1), fillAlpha: alpha(d.fillAlpha, 0.2),
+    datum: d.datum === '67' ? '67' : '97', adjE: num(d.adjE) ? d.adjE : 0, adjN: num(d.adjN) ? d.adjN : 0 };
 }
 
 // 只打包不壓縮的 ZIP，讓五個檔一次下載
@@ -1690,13 +1714,15 @@ $('file').onchange = async e => {
   const f = e.target.files[0];
   e.target.value = ''; // 讓同一個檔案可以再選一次
   if (!f) return;
-  if (f.size > 5e6) { hint('檔案超過 5MB，請只保留地界線後另存 DXF。'); return; }
+  const isJson = f.name.toLowerCase().endsWith('.json');
+  if (f.size > (isJson ? 60e6 : 5e6)) { hint(isJson ? '檔案超過 60MB。' : '檔案超過 5MB，請只保留地界線後另存 DXF。'); return; }
   const buf = await f.arrayBuffer();
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
   catch (err) { console.warn('非 UTF-8，改用 Big5', err); text = new TextDecoder('big5').decode(buf); }
   const isPlan = f.name.toLowerCase().endsWith('.json');
   try {
+    if (isPlan && text.includes('"kind":"land-project"')) { await openProject(parseProject(text)); return; }
     if (isPlan) loadPlan(text); else load(text);
     $('fname').value = f.name.replace(/\.[^.]+$/, '').slice(0, 40);
     if (!isPlan) $('fname').value += '_分割';
@@ -1798,7 +1824,7 @@ $('imgFile').onchange = async e => {
   try {
     const bmp = await createImageBitmap(f);
     removeImage();
-    under = { bmp, t: placeImage(bmp) };
+    under = { bmp, t: placeImage(bmp), blob: f };
     $('showImg').checked = true; syncImgTools();
     overlayUi(); setMode('img');
     if (worldPts().length) hint('圖片已放上。按「兩點對位」最快，或直接拖曳。');
@@ -1820,6 +1846,92 @@ $('shpFile').onchange = async e => {
     hint(`已載入參考 SHP（${rings.length} 個圖形）。${dx ? '已依圖面座標系做 TWD67／TWD97 換算。' : ''}`);
   } catch (err) { console.error(err); hint('SHP 無法解析，請確認選的是 .shp 檔。'); }
 };
+// ===== 本機專案（IndexedDB，不上傳） =====
+function projectStore(mode, run) {
+  return new Promise((ok, fail) => {
+    const open = indexedDB.open('land-split-projects', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('p', { keyPath: 'name' });
+    open.onerror = () => fail(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('p', mode), req = run(tx.objectStore('p'));
+      tx.oncomplete = () => { db.close(); ok(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); fail(tx.error); };
+    };
+  });
+}
+const toBase64 = blob => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => fail(r.error);
+  r.readAsDataURL(blob);
+});
+const projectName = () => ($('pname').value.trim() || $('fname').value.trim() || '未命名').slice(0, 40);
+async function projectText() {
+  return JSON.stringify({
+    kind: 'land-project', name: projectName(), plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow()),
+    img: under ? { type: under.blob.type || 'image/png', data: await toBase64(under.blob), t: under.t } : null,
+    refRings, showImg: $('showImg').checked, imgAlpha: Number($('imgAlpha').value), fillAlpha: Number($('fillAlpha').value),
+    datum: $('datum').value, adjE: Number($('adjE').value) || 0, adjN: Number($('adjN').value) || 0
+  });
+}
+async function openProject(d) {
+  // 圖片先解碼成功才動畫面，避免開到一半
+  let next = null;
+  if (d.img) {
+    const blob = new Blob([Uint8Array.from(atob(d.img.data), c => c.charCodeAt(0))], { type: d.img.type });
+    next = { bmp: await createImageBitmap(blob), t: d.img.t, blob };
+  }
+  keepOverlay(true);
+  loadPlan(d.plan);
+  under = next; refRings = d.refRings;
+  $('showImg').checked = d.showImg; $('imgAlpha').value = d.imgAlpha; $('fillAlpha').value = d.fillAlpha;
+  $('datum').value = d.datum; $('adjE').value = d.adjE; $('adjN').value = d.adjN;
+  $('pname').value = $('fname').value = d.name;
+  syncImgTools(); overlayUi(); setMode('select'); draw();
+  hint(`已開啟專案「${d.name}」。`);
+}
+let openName = ''; // 目前開著的專案；同名存回去不再詢問
+async function listProjects() {
+  let all = [];
+  try { all = await projectStore('readonly', st => st.getAll()); }
+  catch (err) { console.error(err); $('plist').textContent = '這個瀏覽器無法儲存專案，請改用「匯出專案檔」。'; return; }
+  $('plist').replaceChildren(...all.sort((a, b) => b.t - a.t).map(rec => {
+    const row = document.createElement('div'), label = document.createElement('small');
+    row.className = 'row';
+    label.textContent = `${rec.name}・${new Date(rec.t).toLocaleString('zh-TW', { hour12: false })}`;
+    label.style.flex = '1';
+    const button = (text, run) => { const b = document.createElement('button'); b.textContent = text; b.onclick = run; return b; };
+    row.append(label, button('開啟', async () => {
+      if ((parcels.length || under) && !confirm('開啟專案會取代目前畫面，尚未存的變更會消失。要繼續嗎？')) return;
+      try { await openProject(parseProject(rec.json)); openName = rec.name; }
+      catch (err) { console.error(err); hint('這個專案無法開啟。'); }
+    }), button('刪除', async () => {
+      if (!confirm(`刪除專案「${rec.name}」？刪掉就無法復原。`)) return;
+      try { await projectStore('readwrite', st => st.delete(rec.name)); if (openName === rec.name) openName = ''; listProjects(); }
+      catch (err) { console.error(err); hint('刪除失敗。'); }
+    }));
+    return row;
+  }));
+}
+$('pSave').onclick = async () => {
+  if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+  const name = projectName();
+  try {
+    if (name !== openName && await projectStore('readonly', st => st.getKey(name)) !== undefined && !confirm(`已有「${name}」，要覆蓋嗎？`)) return;
+    const json = await projectText();
+    await projectStore('readwrite', st => st.put({ name, t: Date.now(), json }));
+    openName = name; $('pname').value = name;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    hint(`已存專案「${name}」。`);
+    listProjects();
+  } catch (err) { console.error(err); hint('儲存失敗（可能空間不足）。請改用「匯出專案檔」。'); }
+};
+$('pExport').onclick = async () => {
+  if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+  try { download(new Blob([await projectText()]), '_專案.json'); }
+  catch (err) { console.error(err); hint('匯出失敗。'); }
+};
+listProjects();
 function resize() {
   const ratio = window.devicePixelRatio || 1;
   cv.width = $('main').clientWidth * ratio; cv.height = $('main').clientHeight * ratio;
