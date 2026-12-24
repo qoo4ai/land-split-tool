@@ -97,6 +97,20 @@
   </div>
   <div class="row" id="refRow" hidden><label><input type="checkbox" id="showRef" checked> 顯示參考 SHP（紫色虛線）</label><button id="refClear">移除 SHP</button></div>
 
+  <h2>建物規劃（先定建物，再反推土地）</h2>
+  <div class="row">名稱 <input type="text" id="pbName" maxlength="20" placeholder="例：辦公棟" style="width:9em"></div>
+  <div class="row">建築面積 <input type="number" id="pbFoot" min="1" step="10" style="width:6em"> ㎡
+    面寬 <input type="number" id="pbW" min="1" step="1" style="width:5em"> m</div>
+  <div class="row">總樓地板面積 <input type="number" id="pbTotal" min="1" step="10" style="width:7em"> ㎡ </div>
+  <div class="row">周遭留設 <input type="number" id="pbGap" min="0" max="200" step="0.5" value="0" style="width:5em"> m <button id="pbAdd" class="primary">加入清單</button></div>
+  <div id="pbList"></div>
+  <div id="pbSum" style="white-space:pre-line"></div>
+  <div class="row" id="pbTools" hidden><button id="pbCcw">↺</button><button id="pbCw">↻</button><label><input type="checkbox" id="pbFine"> 細轉</label>
+    <button id="pbAlign">對齊地界</button><button id="pbCut" class="primary">切出土地</button><button id="pbDel">移除</button>
+    <label>周遭留設 <input type="number" id="pbSelGap" min="0" max="200" step="0.5" style="width:5em"> m</label></div>
+  <div class="row" id="pbApplyRow" hidden><button id="pbApply" class="primary">確定分割</button></div>
+  <small>所需土地＝「建築面積÷建蔽率」和「總樓地板面積÷容積率」取大者，請先填第④項。「周遭留設」是這棟到地界和其他建物的最小距離（虛線框）；第③項的四向退縮只管到地界，兩者取大者。在「放建物」模式可拖動建物；紅色代表超出地界、退縮或重疊。概算，不含獎勵、停車、道路等限制。</small>
+
   <h2>② 邊界平移分割</h2>
   <div class="row">平移距離 <input type="number" id="dist" min="0" step="0.5"> 公尺</div>
   <div class="row">或指定面積 <input type="number" id="area" min="0" step="10">
@@ -117,7 +131,7 @@
   </div>
   <div class="row">樓層數 <input type="number" id="bfl" min="1" max="200" step="1" value="1" style="width:70px"> 層
     <small>（改數字會套用到所選土地上的建物）</small></div>
-  <div class="row"><small>「放建物」模式：點土地放置，面寬沿最近的地界；點已放的建物可移除。可在同一塊土地放多棟，下方會合計建蔽率與容積率。</small></div>
+  <div class="row"><small>「放建物」模式：點土地放置，面寬沿最近的地界；點已放的建物可選取，拖動、旋轉或按「移除」。可在同一塊土地放多棟，下方會合計建蔽率與容積率。</small></div>
 
   <div class="row"><button id="apply" class="primary" disabled>確定分割</button></div>
 
@@ -569,6 +583,126 @@ function nearestSide(poly, p) {
 
 // ===== 匯出與匯入 =====
 // 簡易 DXF（地界線、名稱面積、邊長），中文用 \U+XXXX 讓各家 CAD 都讀得到
+// ===== 建物規劃 =====
+const bFoot = b => b.foot || b.w * b.d;
+const bTotal = b => b.total || b.w * b.d * (b.floors || 1);
+// 依建蔽率、容積率反推所需土地（取大者）；bcr／far 為比例，0＝未設定
+const lotNeed = (foot, total, bcr, far) => Math.max(bcr > 0 ? foot / bcr : 0, far > 0 ? total / far : 0);
+// 建物本身的座標框：u 沿正面（rect0→1），v 往後（rect0→3）
+function boxFrame(rect) {
+  const w = len(sub(rect[1], rect[0])), d = len(sub(rect[3], rect[0]));
+  const x = sub(rect[1], rect[0]), y = sub(rect[3], rect[0]);
+  return { w, d, loc: p => [dot(sub(p, rect[0]), x) / w, dot(sub(p, rect[0]), y) / d] };
+}
+// 周遭留設：到地界至少 gap（與四向退縮取大者），兩棟之間取兩者較大的 gap
+const withGap = (sb, g = 0) => ({ front: Math.max(sb.front, g), back: Math.max(sb.back, g), left: Math.max(sb.left, g), right: Math.max(sb.right, g) });
+function inflate(rect, g) {
+  const F = boxFrame(rect), x = sub(rect[1], rect[0]).map(v => v / F.w * g), y = sub(rect[3], rect[0]).map(v => v / F.d * g);
+  return rect.map((p, i) => [0, 1].map(k => p[k] + (i === 1 || i === 2 ? x[k] : -x[k]) + (i > 1 ? y[k] : -y[k])));
+}
+const clash = (a, b) => rectsOverlap(inflate(a.rect, Math.max(a.gap || 0, b.gap || 0)), b.rect);
+// 單棟所需土地：建蔽／容積反推值，且至少容得下建物加四周留設
+function bNeed(b, bcr, far, sb) {
+  const need = lotNeed(bFoot(b), bTotal(b), bcr, far);
+  if (!need) return 0;
+  const w = b.w, d = bFoot(b) / b.w, m = withGap(sb, b.gap);
+  return Math.max(need, (w + m.left + m.right) * (d + m.front + m.back));
+}
+// null＝位置可行；outside 不在任何土地、bounds 超出地界或退縮、overlap 重疊
+function buildingStatus(b, parcels, others, sb) {
+  const mid = [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2];
+  const parcel = parcels.find(p => inside(mid, p.poly));
+  if (!parcel) return { parcel: null, err: 'outside' };
+  const F = boxFrame(b.rect), pts = parcel.poly.map(F.loc);
+  if (!fitsBox(pts, edgeSetbacks(pts, withGap(sb, b.gap), false), [0, 0], [F.w, F.d])) return { parcel, err: 'bounds' };
+  return { parcel, err: others.some(o => clash(b, o)) ? 'overlap' : null };
+}
+function rotateRect(rect, deg) {
+  const r = deg * Math.PI / 180, c = Math.cos(r), n = Math.sin(r);
+  const cx = (rect[0][0] + rect[2][0]) / 2, cy = (rect[0][1] + rect[2][1]) / 2;
+  return rect.map(([x, y]) => [cx + (x - cx) * c - (y - cy) * n, cy + (x - cx) * n + (y - cy) * c]);
+}
+// 以某條邊為正面、中心放在 center 的矩形
+function rectAt(side, center, w, d) {
+  const F = frame(side, false), [u, v] = F.loc(center);
+  return [F.P(u - w / 2, v - d / 2), F.P(u + w / 2, v - d / 2), F.P(u + w / 2, v + d / 2), F.P(u - w / 2, v + d / 2)];
+}
+// 在土地內找一個放得下的位置（面向 side，靠前、左右置中）；面寬深度放不下時互換再試
+function fitInside(poly, side, w, d, setbacks, others, gap = 0) {
+  const sb = withGap(setbacks, gap), F = frame(side, false), pts = poly.map(F.loc), s = edgeSetbacks(pts, sb, false);
+  const us = pts.map(q => q[0]), vs = pts.map(q => q[1]);
+  for (const [bw, bd] of [[w, d], [d, w]]) {
+    // 先試貼齊退縮線的精確位置，再以 0.25 m 步距搜尋
+    const u0 = Math.min(...us), u1 = Math.max(...us);
+    for (let v = sb.front; v <= Math.max(...vs) - bd + 1e-6; v += 0.25) {
+      const ok = [], exact = [u0 + sb.left, u1 - bw - sb.right];
+      const tries = exact.slice();
+      for (let u = u0; u <= u1 - bw; u += 0.25) tries.push(u);
+      for (const u of tries.sort((a, b) => a - b)) {
+        const rect = [F.P(u, v), F.P(u + bw, v), F.P(u + bw, v + bd), F.P(u, v + bd)];
+        if (fitsBox(pts, s, [u, v], [u + bw, v + bd]) && !others.some(o => clash({ rect, gap }, o))) ok.push(rect);
+      }
+      if (ok.length) return { rect: ok[Math.floor(ok.length / 2)], w: bw, d: bd };
+    }
+  }
+  return null;
+}
+// 多邊形在 u ≤ U、v ≤ V 範圍內的面積（pts 為局部座標）
+function cornerArea(pts, U, V) {
+  let out = pts;
+  for (const [k, max] of [[0, U], [1, V]]) {
+    const next = [];
+    out.forEach((a, i) => {
+      const b = out[(i + 1) % out.length];
+      if (a[k] <= max) next.push(a);
+      if ((a[k] - max) * (b[k] - max) < 0) {
+        const t = (max - a[k]) / (b[k] - a[k]);
+        next.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+      }
+    });
+    out = next;
+  }
+  return out.length > 2 ? Math.abs(signedArea(out)) : 0;
+}
+// 從邊的一端切角地：深 H、寬到 U。切線只畫到轉角，其餘土地保持完整；pieces[0] 是切出的那塊
+function cornerCut(poly, F, H, U) {
+  const segs = [];
+  for (const [axis, fixed, stop] of [[0, H, U], [1, U, H]]) {
+    const at = t => axis === 0 ? F.P(t, fixed) : F.P(fixed, t);
+    for (const chord of splitPolygon(poly, at(0), at(1), false).chords) {
+      const [t1, t2] = chord.map(q => F.loc(q)[axis]).sort((a, b) => a - b);
+      if (t1 < stop - TOL) segs.push([at(t1), at(Math.min(t2, stop))]);
+    }
+  }
+  if (!segs.length) return null;
+  const faces = findFaces(poly.map((a, i) => [a, poly[(i + 1) % poly.length]]).concat(segs));
+  const lot = faces.filter(f => f.every(q => { const [u, v] = F.loc(q); return u <= U + 0.02 && v <= H + 0.02; }))
+    .sort((a, b) => signedArea(b) - signedArea(a))[0];
+  return lot && faces.length > 1 ? { pieces: [lot, ...faces.filter(f => f !== lot)], chords: segs, dist: H } : null;
+}
+// 切出放得下該建物的最小一塊角地（建物兩個方向都試）；fromEnd＝從邊的另一端切起
+function cutForBuilding(poly, side, fromEnd, need, w, d, sb, others, gap = 0) {
+  const total = Math.abs(signedArea(poly)), m = withGap(sb, gap), F = frame(side, fromEnd), pts = poly.map(F.loc);
+  if (!(need > 0) || need > total - 0.5) return null;
+  const u0 = Math.min(...pts.map(q => q[0])), u1 = Math.max(...pts.map(q => q[0])), vMax = Math.max(...pts.map(q => q[1]));
+  let best = null;
+  for (const [bw, bd] of [[w, d], [d, w]]) {
+    let H = Math.min(m.front + bd + m.back, vMax);
+    if (cornerArea(pts, u1, H) < need) H = distForArea(poly, side, need); // 整條邊寬仍不夠，加深
+    let lo = u0, hi = u1;
+    for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; if (cornerArea(pts, mid, H) < need) lo = mid; else hi = mid; }
+    for (let U = hi; U < u1 + 0.5; U += 0.5) { // 面積夠但放不下時，逐步加寬
+      const cut = cornerCut(poly, F, H, Math.min(U, u1));
+      if (!cut) continue;
+      const area = signedArea(cut.pieces[0]);
+      if (best && area >= best.area - 1) break;
+      const fit = fitInside(cut.pieces[0], side, bw, bd, sb, others, gap);
+      if (fit) { best = { ...cut, fit, area }; break; }
+    }
+  }
+  return best;
+}
+
 function toDxf(parcels, buildings = []) {
   const out = ['0', 'SECTION', '2', 'ENTITIES'];
   const esc = t => [...t.replace(/[\r\n]/g, ' ')].map(c => {
@@ -599,18 +733,18 @@ function toDxf(parcels, buildings = []) {
       text('DIM', [(s.a[0] + s.b[0]) / 2 + n[0] * 1.5, (s.a[1] + s.b[1]) / 2 + n[1] * 1.5], 1.2, s.length.toFixed(2), deg);
     }
   }
-  for (const { rect, w, d, floors } of buildings) {
+  for (const { rect, w, d, floors, name } of buildings) {
     rect.forEach((a, i) => {
       const b = rect[(i + 1) % 4];
       out.push('0', 'LINE', '8', 'BUILDING', '10', f(a[0]), '20', f(a[1]), '11', f(b[0]), '21', f(b[1]));
     });
-    text('BUILDING', [(rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2], 1.5, `建物 ${w}x${d}` + (floors > 1 ? ` ${floors}F` : ''));
+    text('BUILDING', [(rect[0][0] + rect[2][0]) / 2, (rect[0][1] + rect[2][1]) / 2], 1.5, (name || `建物 ${w}x${d}`) + (floors > 1 ? ` ${floors}F` : ''));
   }
   out.push('0', 'ENDSEC', '0', 'EOF');
   return out.join('\r\n') + '\r\n';
 }
 
-function toCsv(parcels, zoning = {}) {
+function toCsv(parcels, zoning = {}, buildings = [], sb = { front: 0, back: 0, left: 0, right: 0 }) {
   // 開頭是 = + - @ 的名稱加上單引號，避免 Excel 當成公式執行
   const cell = v => '"' + String(v).replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""') + '"';
   const bcr = zoning.bcr > 0 ? zoning.bcr / 100 : 0, far = zoning.far > 0 ? zoning.far / 100 : 0;
@@ -622,6 +756,14 @@ function toCsv(parcels, zoning = {}) {
     rows.push([p.name, a.toFixed(2), (a * PING).toFixed(2), sides(p.poly).map(s => s.length.toFixed(2)).join('、'), ...(bcr ? [(a * bcr).toFixed(2)] : []), ...(far ? [(a * far).toFixed(2)] : [])]);
   }
   rows.push(['合計', total.toFixed(2), (total * PING).toFixed(2), '', ...(bcr ? [(total * bcr).toFixed(2)] : []), ...(far ? [(total * far).toFixed(2)] : [])]);
+  if (buildings.length) {
+    rows.push([], ['建物', '所在土地', '建築面積(㎡)', '總樓地板面積(㎡)', '樓層', '周遭留設(m)', '所需土地(㎡)']);
+    buildings.forEach((b, i) => {
+      const mid = [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2];
+      const lot = parcels.find(p => inside(mid, p.poly)), need = bNeed(b, bcr, far, sb);
+      rows.push([b.name || `建物 ${i + 1}`, lot ? lot.name : '', bFoot(b).toFixed(2), bTotal(b).toFixed(2), b.floors || 1, b.gap || 0, need ? need.toFixed(2) : '']);
+    });
+  }
   return '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 
@@ -790,7 +932,8 @@ function zipStore(files) {
   return out;
 }
 
-const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}) => JSON.stringify({
+const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}, plans = []) => JSON.stringify({
+  plans,
   app: 'land-split', version: 1,
   parcels: parcels.map(({ name, color, poly }) => ({ name, color, poly })),
   cuts: cuts.map(({ side, dist }) => ({ side: { a: side.a, b: side.b }, dist })),
@@ -827,7 +970,14 @@ function parsePlan(json) {
     })(),
     buildings: (d.buildings || []).map(b => {
       need(b && Array.isArray(b.rect) && b.rect.length === 4 && Number.isFinite(b.w) && Number.isFinite(b.d));
-      return { rect: b.rect.map(pt), w: b.w, d: b.d, floors: Number.isInteger(b.floors) && b.floors >= 1 && b.floors <= 200 ? b.floors : 1 };
+      const out = { rect: b.rect.map(pt), w: b.w, d: b.d, floors: Number.isInteger(b.floors) && b.floors >= 1 && b.floors <= 200 ? b.floors : 1 };
+      if (typeof b.name === 'string') out.name = b.name.slice(0, 20);
+      for (const k of ['pid', 'foot', 'total', 'gap']) if (Number.isFinite(b[k]) && b[k] > 0) out[k] = b[k];
+      return out;
+    }),
+    plans: (d.plans || []).slice(0, 100).map(q => {
+      need(q && typeof q.name === 'string' && ['id', 'foot', 'total', 'w'].every(k => Number.isFinite(q[k]) && q[k] > 0));
+      return { id: q.id, name: q.name.slice(0, 20), foot: q.foot, total: q.total, w: q.w, gap: q.gap >= 0 && q.gap <= 200 ? q.gap : 0 };
     })
   };
 }
@@ -884,6 +1034,7 @@ const readFloors = () => Math.max(1, Math.min(200, Math.round(parseFloat($('bfl'
 let view = { x: 0, y: 0, s: 1 };
 let under = null, refRings = [], align = null; // 底圖 {bmp,t}、參考 SHP、兩點對位進度
 const imgOn = () => under !== null && $('showImg').checked;
+let plans = [], bsel = null, placing = null, cutFor = null; // 建物清單、選取中的建物、待擺放、待切地
 
 const toScreen = p => [(p[0] - view.x) * view.s, (view.y - p[1]) * view.s];
 const toWorld = (x, y) => [x / view.s + view.x, view.y - y / view.s];
@@ -903,7 +1054,7 @@ function load(text) {
   if (!faces.length) { hint('圖檔中找不到封閉區塊。請確認是含線段的 DXF，且單位為公尺。'); return; }
   nextId = 1;
   parcels = faces.map(f => makeParcel(f));
-  texts = d.texts; cuts = []; seams = []; buildings = []; history = []; future = [];
+  texts = d.texts; cuts = []; seams = []; buildings = []; plans = []; bsel = null; history = []; future = [];
   $('restoreRow').hidden = true;
   keepOverlay(had);
   clearSelection(); fit(); refresh();
@@ -922,7 +1073,7 @@ function fit() {
 }
 
 function clearSelection() {
-  sel = null; sideIdx = null; preview = null; lineStart = null; lineRef = null;
+  sel = null; sideIdx = null; preview = null; lineStart = null; lineRef = null; placing = null; cutFor = null;
   picked.clear();
   $('dist').value = ''; $('area').value = '';
 }
@@ -968,12 +1119,15 @@ function offsetMark(side, dist) {
   label('平移 ' + fmt(dist) + ' m', x, y, 15, '#c0261c');
 }
 
-function drawBuilding({ rect, w, d, floors }, ghost) {
+function drawBuilding({ rect, w, d, floors, name, foot, id, gap }, ghost) {
+  if (gap > 0) { path(inflate(rect, gap)); ctx.closePath(); ctx.strokeStyle = '#b26a00'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]); }
+  if (!ghost && id) ghost = buildingStatus({ rect, gap }, parcels, buildings.filter(o => o.id !== id), readSetbacks()).err ? 'bad' : '';
   path(rect); ctx.closePath();
   ctx.fillStyle = ghost ? (ghost === 'ok' ? 'rgba(31, 140, 60, .35)' : 'rgba(200, 40, 30, .35)') : 'rgba(90, 90, 90, .35)'; ctx.fill();
   ctx.strokeStyle = ghost ? (ghost === 'ok' ? '#1d8a3c' : '#c0261c') : '#222'; ctx.lineWidth = 2; ctx.setLineDash(ghost ? [5, 4] : []); ctx.stroke(); ctx.setLineDash([]);
   const [x, y] = toScreen(center({ rect }));
-  label(`建物 ${w} × ${d} m` + (floors > 1 ? `・${floors} 層` : ''), x, y + (ghost ? 0 : 36), 14, '#000');
+  label((name ? `${name} ${fmt(foot, 0)} ㎡` : `建物 ${w} × ${d} m`) + (floors > 1 ? `・${floors} 層` : ''), x, y + (ghost === 'ok' || ghost === 'bad' ? 0 : 36), 14, '#000');
+  if (id && id === bsel) { path(rect); ctx.closePath(); ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 4; ctx.stroke(); }
 }
 
 // 量測：每段長度、夾角，三點以上再算連回起點的面積
@@ -1118,6 +1272,7 @@ function draw() {
     ctx.setLineDash([]);
     if (preview.building) drawBuilding(preview.building);
     else offsetMark(preview.side, preview.dist);
+    if (preview.ghost) drawBuilding(preview.ghost, 'ok');
     preview.pieces.forEach(poly => {
       const [x, y] = toScreen(labelPoint(poly)), a = signedArea(poly);
       label(`${fmt(a)} ㎡`, x, y - 9, 15, '#c0261c');
@@ -1140,7 +1295,7 @@ function draw() {
     ctx.fillStyle = '#c0261c'; ctx.beginPath(); ctx.arc(sx, sy, 4, 0, 7); ctx.fill();
   }
   if (mode === 'measure') drawMeasure();
-  if (mode === 'build' && mouse && (lastType !== 'touch' || aim)) {
+  if (mode === 'build' && placing === null && mouse && (lastType !== 'touch' || aim)) {
     const g = tryPlace(mouse);
     if (g) drawBuilding({ rect: g.rect, w: g.w, d: g.d, floors: readFloors() }, g.err ? 'bad' : 'ok');
   }
@@ -1178,9 +1333,9 @@ function zoningText(p) {
   const mine = buildings.filter(b => inside(center(b), p.poly));
   let fp = 0, fl = 0;
   mine.forEach((b, i) => {
-    const a = b.w * b.d, f = b.floors || 1;
-    fp += a; fl += a * f;
-    t += `\n建物${mine.length > 1 ? ' ' + (i + 1) : ''}：${b.w} × ${b.d} ＝ ${fmt(a)} ㎡ × ${f} 層`;
+    const a = bFoot(b), f = b.floors || 1;
+    fp += a; fl += bTotal(b);
+    t += `\n${b.name || '建物' + (mine.length > 1 ? ' ' + (i + 1) : '')}：建築 ${fmt(a)} ㎡，樓地板 ${fmt(bTotal(b))} ㎡（${f} 層）`;
   });
   if (mine.length) {
     t += `\n建物共 ${mine.length} 棟，建築面積合計 ${fmt(fp)} ㎡`;
@@ -1253,6 +1408,7 @@ function refresh() {
   $('info').textContent = info;
   $('doMerge').disabled = picked.size < 2;
   $('apply').disabled = !preview;
+  plansUi();
   $('undo').disabled = !history.length;
   $('redo').disabled = !future.length;
   autosave();
@@ -1299,7 +1455,7 @@ function updatePreview(from) {
   refresh();
 }
 
-const snapshot = () => ({ parcels: parcels.slice(), cuts: cuts.slice(), seams: seams.slice(), buildings: buildings.slice(), nextId });
+const snapshot = () => ({ parcels: parcels.slice(), cuts: cuts.slice(), seams: seams.slice(), buildings: buildings.slice(), plans: plans.slice(), nextId });
 function remember() {
   history.push(snapshot());
   if (history.length > 200) history.shift();
@@ -1335,7 +1491,7 @@ function commit(changes, mark, building) {
     parcels.splice(i, 1, ...made);
   }
   if (mark) cuts.push(mark);
-  if (building) buildings.push({ ...building, floors: readFloors() });
+  if (building) buildings.push({ ...building, floors: readFloors(), id: newBid() });
   clearSelection();
   refresh();
 }
@@ -1370,6 +1526,7 @@ function tryPlace(w) {
 
 function click(x, y) {
   const w = toWorld(x, y);
+  if (cutFor !== null) { pickCutSide(x, y); return; }
   if (mode === 'merge') {
     const hit = parcels.find(p => inside(w, p.poly));
     if (hit) togglePick(hit.id);
@@ -1382,12 +1539,14 @@ function click(x, y) {
     return;
   }
   if (mode === 'build') {
-    const bi = buildings.findIndex(b => inside(w, b.rect));
-    if (bi >= 0) {
-      remember(); buildings = buildings.filter((_, i) => i !== bi);
-      hint('已移除建物。'); refresh();
+    if (placing !== null) { placePlan(w); return; }
+    const found = buildings.findLast(b => inside(w, b.rect));
+    if (found) {
+      bsel = found.id; sel = null;
+      hint('已選取建物。可拖動，或用左側按鈕旋轉、切地、移除。'); refresh();
       return;
     }
+    bsel = null;
     const hit = parcels.find(p => inside(w, p.poly));
     if (!hit) { hint('請點在土地內。'); return; }
     sel = hit.id; sideIdx = null; preview = null;
@@ -1396,8 +1555,8 @@ function click(x, y) {
     if (g.err === 'bounds') { hint('放不下：超出地界或不符合退縮。換個位置、縮小尺寸，或調小退縮。'); refresh(); return; }
     if (g.err === 'overlap') { hint('和其他建物重疊了，換個位置。'); refresh(); return; }
     remember();
-    buildings.push({ rect: g.rect, w: g.w, d: g.d, floors: readFloors() });
-    hint('已放置建物。再點土地可繼續放，點建物可移除。');
+    buildings.push({ rect: g.rect, w: g.w, d: g.d, floors: readFloors(), id: newBid() });
+    hint('已放置建物。再點土地可繼續放，點建物可選取、拖動或移除。');
     refresh();
     return;
   }
@@ -1487,6 +1646,8 @@ cv.addEventListener('pointerdown', e => {
   } else if (ptrs.size === 1) {
     drag = { x: e.offsetX, y: e.offsetY, vx: view.x, vy: view.y, moved: false, aim: aimMode(e),
       img: mode === 'img' && imgOn() && !align && $('dragImg').checked ? under.t : null };
+    const hit = mode === 'build' && placing === null && cutFor === null && buildings.findLast(b => inside(toWorld(e.offsetX, e.offsetY), b.rect));
+    if (hit) { drag.bld = hit; drag.aim = false; }
   }
 });
 cv.addEventListener('pointermove', e => {
@@ -1502,6 +1663,13 @@ cv.addEventListener('pointermove', e => {
     if (Math.hypot(dx, dy) > (e.pointerType === 'touch' ? 10 : 5)) drag.moved = true;
     if (drag.aim) {
       if (drag.moved) { aim = { x: e.offsetX, y: e.offsetY - AIM_OFF }; mouse = aimWorld(aim); draw(); }
+    } else if (drag.bld) {
+      if (drag.moved) {
+        if (!drag.saved) { remember(); drag.saved = true; preview = null; bsel = drag.bld.id; }
+        const rect = drag.bld.rect.map(([x, y]) => [x + dx / view.s, y - dy / view.s]);
+        buildings = buildings.map(b => b.id === bsel ? { ...b, rect } : b);
+        draw();
+      }
     } else if (drag.img) {
       if (drag.moved) { under.t = { ...drag.img, tx: drag.img.tx + dx / view.s, ty: drag.img.ty - dy / view.s }; draw(); }
     } else if (drag.moved) { view.x = drag.vx - dx / view.s; view.y = drag.vy + dy / view.s; draw(); }
@@ -1523,8 +1691,10 @@ const endPtr = e => {
     }
     if (!drag.moved) click(e.offsetX, e.offsetY);
   }
+  const moved = drag && drag.saved;
   const hadAim = !!aim;
   drag = null; aim = null;
+  if (moved) refresh();
   if (hadAim) draw();
 };
 cv.addEventListener('pointerup', endPtr);
@@ -1550,7 +1720,7 @@ function setMode(m) {
     select: '請點一塊土地。',
     line: '點一下起點（靠近轉角或地界會自動吸附）。',
     measure: '點第一點開始量測，可連續點多點。',
-    build: '先在下方第③項輸入建物面寬與深（和退縮、樓層），再點土地放置；點已放的建物可移除。',
+    build: '先在下方第③項輸入建物面寬與深（和退縮、樓層），再點土地放置；點已放的建物可選取、拖動。',
     merge: '請點選要合併的相鄰土地（至少 2 塊）。',
     img: '拖曳移動圖片，或按「兩點對位」。滾輪仍可縮放畫面。'
   }[m]);
@@ -1576,7 +1746,7 @@ $('bfl').onchange = () => {
   $('bfl').value = f;
   if (!cur || !buildings.some(b => inside(center(b), cur.poly))) { refresh(); return; }
   remember();
-  buildings = buildings.map(b => inside(center(b), cur.poly) ? { ...b, floors: f } : b);
+  buildings = buildings.map(b => !b.pid && inside(center(b), cur.poly) ? { ...b, floors: f } : b);
   refresh();
 };
 $('bfl').oninput = () => draw();
@@ -1595,6 +1765,7 @@ $('bswap').onclick = () => {
 };
 $('apply').onclick = () => {
   if (!preview) return;
+  if (preview.lotFor) { applyLot(); return; }
   const { side, dist, pieces, building } = preview, parcel = current(), first = nextId;
   commit([{ parcel, pieces }], building ? null : { side, dist }, building);
   if (building) {
@@ -1608,14 +1779,14 @@ $('undo').onclick = () => {
   const h = history.pop();
   if (!h) return;
   future.push(snapshot());
-  ({ parcels, cuts, seams, buildings, nextId } = h);
+  ({ parcels, cuts, seams, buildings, plans, nextId } = h);
   clearSelection(); refresh();
 };
 $('redo').onclick = () => {
   const h = future.pop();
   if (!h) return;
   history.push(snapshot());
-  ({ parcels, cuts, seams, buildings, nextId } = h);
+  ({ parcels, cuts, seams, buildings, plans, nextId } = h);
   clearSelection(); refresh();
 };
 document.addEventListener('keydown', e => {
@@ -1624,7 +1795,7 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); $('undo').click(); }
   else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); $('redo').click(); }
   else if (mode === 'img' && imgOn() && k.startsWith('arrow')) { e.preventDefault(); nudge(...{ arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1] }[k]); }
-  else if (k === 'escape') { align = null; lineStart = null; lineRef = null; aim = null; measurePts = []; refresh(); }
+  else if (k === 'escape') { placing = null; if (cutFor !== null) { cutFor = null; preview = null; } align = null; lineStart = null; lineRef = null; aim = null; measurePts = []; refresh(); }
 });
 $('name').oninput = () => { const c = current(); if (c) { c.name = $('name').value; draw(); } };
 $('name').onchange = () => refresh();
@@ -1641,7 +1812,7 @@ function exportFile(ext, make) {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
   download(new Blob([make()]), ext);
 }
-$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow()));
+$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans));
 $('dxf').onclick = () => exportFile('.dxf', () => toDxf(parcels, buildings));
 $('shp').onclick = () => {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
@@ -1655,7 +1826,7 @@ $('shp').onclick = () => {
   const twd97 = out.every(p => p.poly.every(([x, y]) => x > 50000 && x < 450000 && y > 2400000 && y < 2850000));
   hint(twd97 ? `已匯出 SHP（${old ? '已由 TWD67 轉為 TWD97' : '原圖視為 TWD97'}${dx || dy ? `，微調東 ${dx}、北 ${dy} 公尺` : ''}）。請先解壓縮，再一次選取五個檔上傳。` : '已匯出 SHP，但座標不像 TWD97，上傳後位置很可能錯誤。請確認原圖座標系。');
 };
-$('csv').onclick = () => exportFile('.csv', () => toCsv(parcels, { bcr: parseFloat($('bcr').value) || 0, far: parseFloat($('far').value) || 0 }));
+$('csv').onclick = () => exportFile('.csv', () => toCsv(parcels, zoningNow(), buildings, readSetbacks()));
 $('png').onclick = () => { if (parcels.length) cv.toBlob(blob => download(blob, imgOn() ? '_套匯.png' : '_地籍圖.png')); else hint('請先匯入圖檔。'); };
 
 // ===== 自動暫存（只存在這支裝置的瀏覽器，不上傳） =====
@@ -1667,7 +1838,7 @@ function autosave() {
   saveTimer = setTimeout(() => {
     if (!parcels.length) return;
     try {
-      localStorage.setItem(AUTOKEY, JSON.stringify({ t: Date.now(), name: $('fname').value, plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow()) }));
+      localStorage.setItem(AUTOKEY, JSON.stringify({ t: Date.now(), name: $('fname').value, plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans) }));
     } catch (err) { console.warn('自動暫存失敗（容量不足或瀏覽器禁止）', err); }
   }, 500);
 }
@@ -1702,7 +1873,7 @@ function loadPlan(text) {
   const d = parsePlan(text);
   nextId = 1;
   parcels = d.parcels.map(p => ({ ...makeParcel(p.poly, p.name), color: p.color }));
-  cuts = d.cuts; texts = d.texts; seams = d.seams; buildings = d.buildings; history = []; future = [];
+  cuts = d.cuts; texts = d.texts; seams = d.seams; plans = d.plans; bsel = null; buildings = d.buildings.map(b => ({ ...b, id: newBid() })); history = []; future = [];
   $('restoreRow').hidden = true;
   keepOverlay(had);
   $('bcr').value = d.zoning.bcr || ''; $('far').value = d.zoning.far || '';
@@ -1846,6 +2017,165 @@ $('shpFile').onchange = async e => {
     hint(`已載入參考 SHP（${rings.length} 個圖形）。${dx ? '已依圖面座標系做 TWD67／TWD97 換算。' : ''}`);
   } catch (err) { console.error(err); hint('SHP 無法解析，請確認選的是 .shp 檔。'); }
 };
+// ===== 建物規劃（介面） =====
+let lastBid = 0;
+function newBid() { return ++lastBid; }
+const ratios = () => [pct('bcr'), pct('far')];
+const ERR_TEXT = { outside: '不在土地內', bounds: '超出地界或退縮', overlap: '與其他建物重疊' };
+const selected = () => buildings.find(b => b.id === bsel);
+const statusOf = b => buildingStatus(b, parcels, buildings.filter(o => o.id !== b.id), readSetbacks());
+
+function plansUi() {
+  const [bcr, far] = ratios();
+  const button = (text, run) => { const b = document.createElement('button'); b.textContent = text; b.onclick = run; return b; };
+  $('pbList').replaceChildren(...plans.map(q => {
+    const row = document.createElement('div'), info = document.createElement('small');
+    const b = buildings.find(x => x.pid === q.id), need = bNeed(q, bcr, far, readSetbacks());
+    let state = '未擺放';
+    if (b) {
+      const st = statusOf(b);
+      state = st.err ? '⚠ ' + ERR_TEXT[st.err] : `在「${st.parcel.name}」`;
+      if (st.parcel && need) {
+        const mine = buildings.filter(o => inside(center(o), st.parcel.poly));
+        const all = lotNeed(mine.reduce((t, o) => t + bFoot(o), 0), mine.reduce((t, o) => t + bTotal(o), 0), bcr, far);
+        state += st.parcel.area + 0.5 >= all ? '，面積足夠' : `，⚠ 面積不足 ${fmt(all - st.parcel.area, 0)} ㎡`;
+      }
+    }
+    row.className = 'row';
+    info.style.flex = '1';
+    info.textContent = `${q.name}：建築 ${fmt(q.foot, 0)}／樓地板 ${fmt(q.total, 0)} ㎡，${Math.ceil(q.total / q.foot - 1e-9)} 層` +
+      (q.gap ? `，留設 ${q.gap} m` : '') +
+      `，所需土地 ${need ? fmt(need, 0) + ' ㎡' : '（請填建蔽率、容積率）'}・${state}`;
+    if (b && b.id === bsel) info.style.fontWeight = 'bold';
+    row.append(info, button(b ? '選取' : '擺放', () => {
+      if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+      setMode('build');
+      if (b) { bsel = b.id; hint('已選取建物。可拖動，或用按鈕旋轉、切地、移除。'); }
+      else { placing = q.id; bsel = null; hint(`請點地圖上要放「${q.name}」的位置。`); }
+      refresh();
+    }), button('✕', () => {
+      remember();
+      plans = plans.filter(o => o.id !== q.id); buildings = buildings.filter(o => o.pid !== q.id);
+      if (placing === q.id) placing = null;
+      preview = null; refresh();
+    }));
+    return row;
+  }));
+  const need = plans.reduce((t, q) => t + bNeed(q, bcr, far, readSetbacks()), 0);
+  const land = parcels.reduce((t, p) => t + p.area, 0);
+  $('pbSum').textContent = plans.length && need
+    ? `共 ${plans.length} 棟，所需土地合計 ${fmt(need, 0)} ㎡；基地 ${fmt(land, 0)} ㎡，` + (land >= need ? `剩 ${fmt(land - need, 0)} ㎡` : `⚠ 不足 ${fmt(need - land, 0)} ㎡`)
+    : '';
+  $('pbTools').hidden = !selected();
+  if (selected() && document.activeElement !== $('pbSelGap')) $('pbSelGap').value = selected().gap || 0;
+  $('pbApplyRow').hidden = !(preview && preview.lotFor);
+}
+$('pbAdd').onclick = () => {
+  const foot = Number($('pbFoot').value), total = Number($('pbTotal').value) || foot, w = Number($('pbW').value) || Math.round(Math.sqrt(foot) * 10) / 10;
+  if (!(foot > 0 && foot <= 1e6)) { hint('請填建築面積。'); return; }
+  if (!(total >= foot && total <= 1e8)) { hint('總樓地板面積不能小於建築面積。'); return; }
+  if (!(w > 0 && foot / w >= 1)) { hint('面寬太大，算出的深度不到 1 公尺。'); return; }
+  const gap = Number($('pbGap').value) || 0;
+  if (!(gap >= 0 && gap <= 200)) { hint('周遭留設請填 0 到 200 公尺。'); return; }
+  if (plans.length >= 100) { hint('建物清單已滿 100 棟。'); return; }
+  if (parcels.length) remember();
+  const id = plans.reduce((m, q) => Math.max(m, q.id), 0) + 1;
+  plans = [...plans, { id, name: $('pbName').value.trim() || `建物${id}`, foot, total, w, gap }];
+  $('pbName').value = '';
+  hint('已加入清單。按清單上的「擺放」放到圖上。');
+  refresh();
+};
+function placePlan(w) {
+  const q = plans.find(o => o.id === placing), parcel = parcels.find(p => inside(w, p.poly));
+  if (!q) { placing = null; return; }
+  if (!parcel) { hint('請點在土地內。'); return; }
+  const d = q.foot / q.w;
+  remember();
+  const b = { id: newBid(), pid: q.id, name: q.name, foot: q.foot, total: q.total, gap: q.gap, w: Math.round(q.w * 10) / 10, d: Math.round(d * 10) / 10,
+    floors: Math.min(200, Math.ceil(q.total / q.foot - 1e-9)), rect: rectAt(nearestSide(parcel.poly, w), w, q.w, d) };
+  buildings.push(b);
+  placing = null; bsel = b.id;
+  const st = statusOf(b);
+  hint(st.err ? `已放置，但${ERR_TEXT[st.err]}，請拖動或旋轉調整。` : '已放置。可拖動調整，或按「切出土地」。');
+  refresh();
+}
+function changeSelected(rectOf) {
+  const b = selected();
+  if (!b) return;
+  remember();
+  const rect = rectOf(b);
+  buildings = buildings.map(o => o.id === b.id ? { ...o, rect } : o);
+  preview = null; cutFor = null;
+  refresh();
+}
+const turnStep = () => $('pbFine').checked ? 1 : 15;
+$('pbCcw').onclick = () => changeSelected(b => rotateRect(b.rect, turnStep()));
+$('pbCw').onclick = () => changeSelected(b => rotateRect(b.rect, -turnStep()));
+$('pbAlign').onclick = () => changeSelected(b => {
+  const st = statusOf(b);
+  if (!st.parcel) { hint('建物不在土地內。'); return b.rect; }
+  const F = boxFrame(b.rect), mid = center(b);
+  return rectAt(nearestSide(st.parcel.poly, mid), mid, F.w, F.d);
+});
+$('pbSelGap').onchange = () => {
+  const b = selected(), gap = Number($('pbSelGap').value) || 0;
+  if (!b || !(gap >= 0 && gap <= 200)) { hint('周遭留設請填 0 到 200 公尺。'); return; }
+  remember();
+  buildings = buildings.map(o => o.id === b.id ? { ...o, gap } : o);
+  plans = plans.map(q => q.id === b.pid ? { ...q, gap } : q);
+  preview = null; cutFor = null;
+  refresh();
+};
+$('pbDel').onclick = () => {
+  if (!selected()) return;
+  remember();
+  buildings = buildings.filter(b => b.id !== bsel); bsel = null; preview = null; cutFor = null;
+  refresh();
+};
+$('pbCut').onclick = () => {
+  const b = selected();
+  if (!b) return;
+  const st = statusOf(b), [bcr, far] = ratios();
+  if (!st.parcel) { hint('請先把建物拖到土地內。'); return; }
+  if (!bNeed(b, bcr, far, readSetbacks())) { hint('請先在第④項填建蔽率或容積率。'); return; }
+  clearSelection(); sel = st.parcel.id; cutFor = b.id;
+  hint('請點這塊土地的一條邊（通常是臨路邊）。點靠哪一端，就從那一端切出建物用地。（按 Esc 取消）');
+  refresh();
+};
+function pickCutSide(x, y) {
+  const b = buildings.find(o => o.id === cutFor), parcel = current(), [bcr, far] = ratios();
+  if (!b || !parcel) { cutFor = null; refresh(); return; }
+  const w = toWorld(x, y), side = nearestSide(parcel.poly, w);
+  if (pointSeg(w, side.a, side.b) > Math.max(HIT(), 16) / view.s) { hint('請點在土地的邊線上。'); return; }
+  const need = bNeed(b, bcr, far, readSetbacks()), F = boxFrame(b.rect), others = buildings.filter(o => o.id !== b.id);
+  const fromEnd = frame(side, false).loc(w)[0] > side.length / 2; // 點在邊的哪一半，就從哪一端切
+  const cut = cutForBuilding(parcel.poly, side, fromEnd, need, F.w, F.d, readSetbacks(), others, b.gap);
+  sideIdx = sides(parcel.poly).findIndex(v => v.a === side.a);
+  preview = null;
+  if (!cut) { hint(need > parcel.area - 0.5 ? `需要 ${fmt(need, 0)} ㎡，這塊土地只有 ${fmt(parcel.area, 0)} ㎡。` : '從這條邊切不出放得下建物的土地，換一條邊，或改面寬、留設寬度。'); refresh(); return; }
+  const { fit, area } = cut;
+  // 切線穿過其他建物時提醒
+  const crossed = others.filter(o => { const n = o.rect.filter(q => inside(q, cut.pieces[0])).length; return n > 0 && n < 4; });
+  preview = { ...cut, side, lotFor: b.id, ghost: { rect: fit.rect, w: Math.round(fit.w * 10) / 10, d: Math.round(fit.d * 10) / 10, floors: b.floors, gap: b.gap } };
+  hint(`切出 ${fmt(area, 0)} ㎡` + (area > need + 1 ? `（最低需求 ${fmt(need, 0)} ㎡，為了放得下多切 ${fmt(area - need, 0)} ㎡；換一條邊可能更省）` : '（剛好等於所需面積）') +
+    (crossed.length ? `。⚠ 切線穿過${crossed.map(o => `「${o.name || '建物'}」`).join('')}` : '') + '。確認後按「確定分割」。');
+  refresh();
+}
+function applyLot() {
+  const { pieces, ghost, lotFor } = preview, parcel = current(), first = nextId;
+  const b = buildings.find(o => o.id === lotFor);
+  if (!b || !parcel) return;
+  commit([{ parcel, pieces }], null, null);
+  if (ghost) buildings = buildings.map(o => o.id === b.id ? { ...o, rect: ghost.rect, w: ghost.w, d: ghost.d } : o);
+  let lotName = `${b.name || '建物'}用地`.slice(0, 18);
+  for (let k = 2; parcels.some(p => p.id !== first && p.name === lotName); k++) lotName = `${b.name || '建物'}用地`.slice(0, 16) + ' ' + k;
+  parcels = parcels.map(p => p.id === first ? { ...p, name: lotName } : p);
+  bsel = b.id;
+  hint('已分割。下一棟請在清單按「選取」或「擺放」。');
+  refresh();
+}
+$('pbApply').onclick = () => $('apply').click();
+
 // ===== 本機專案（IndexedDB，不上傳） =====
 function projectStore(mode, run) {
   return new Promise((ok, fail) => {
@@ -1868,7 +2198,7 @@ const toBase64 = blob => new Promise((ok, fail) => {
 const projectName = () => ($('pname').value.trim() || $('fname').value.trim() || '未命名').slice(0, 40);
 async function projectText() {
   return JSON.stringify({
-    kind: 'land-project', name: projectName(), plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow()),
+    kind: 'land-project', name: projectName(), plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans),
     img: under ? { type: under.blob.type || 'image/png', data: await toBase64(under.blob), t: under.t } : null,
     refRings, showImg: $('showImg').checked, imgAlpha: Number($('imgAlpha').value), fillAlpha: Number($('fillAlpha').value),
     datum: $('datum').value, adjE: Number($('adjE').value) || 0, adjN: Number($('adjN').value) || 0

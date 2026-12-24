@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,rectAt,fitInside,cutForBuilding}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -199,6 +199,53 @@ assert(G.signedArea(T) > rt.w * rt.d);
   assert.strictEqual(G.parseProject(make({ img: null })).img, null);
   for (const bad of [{ kind: 'x' }, { plan: '{}' }, { refRings: [[[1, 'a'], [2, 3]]] }, { img: { ...img, type: 'text/html' } }, { img: { ...img, t: { a: 0, b: 0, tx: 0, ty: 0 } } }])
     assert.throws(() => G.parseProject(make(bad)));
+}
+// 建物規劃：所需土地、切地、位置檢查
+{
+  near(G.lotNeed(300, 1200, 0.6, 2), 600);
+  near(G.lotNeed(300, 450, 0.5, 2), 600);
+  assert.strictEqual(G.lotNeed(300, 450, 0, 0), 0);
+  const sb = { front: 0, back: 0, left: 0, right: 0 };
+  const strip = [[0, 0], [100, 0], [100, 6], [0, 6]];
+  assert.strictEqual(G.fitInside(strip, G.sides(strip)[0], 20, 15, sb, []), null); // 深度只有 6 m
+  const fit = G.fitInside(face, bottom, 20, 15, { ...sb, front: 3 }, []);
+  const parcels = [{ poly: face }];
+  assert.strictEqual(G.buildingStatus(fit, parcels, [], { ...sb, front: 3 }).err, null);
+  assert.strictEqual(G.buildingStatus(fit, parcels, [], { ...sb, front: 5 }).err, 'bounds');
+  assert.strictEqual(G.buildingStatus(fit, parcels, [fit], sb).err, 'overlap');
+  assert.strictEqual(G.buildingStatus({ rect: G.rotateRect(fit.rect, 30) }, parcels, [], sb).err, 'bounds');
+  const mid = G.rectAt(bottom, [O[0] + 50, O[1] + 25], 20, 15);
+  assert.strictEqual(G.buildingStatus({ rect: G.rotateRect(mid, 37) }, parcels, [], sb).err, null);
+  assert.strictEqual(G.buildingStatus({ rect: G.rectAt(bottom, [0, 0], 5, 5) }, parcels, [], sb).err, 'outside');
+  // 周遭留設：到地界與兩棟之間
+  const a = { rect: G.rectAt(bottom, [O[0] + 25, O[1] + 25], 20, 15) }, b = { rect: G.rectAt(bottom, [O[0] + 50, O[1] + 25], 20, 15) }; // 相距 5 m
+  assert.strictEqual(G.buildingStatus(a, parcels, [b], sb).err, null);
+  assert.strictEqual(G.buildingStatus({ ...a, gap: 4 }, parcels, [b], sb).err, null);
+  assert.strictEqual(G.buildingStatus({ ...a, gap: 6 }, parcels, [b], sb).err, 'overlap');
+  assert.strictEqual(G.buildingStatus(a, parcels, [{ ...b, gap: 6 }], sb).err, 'overlap');
+  assert.strictEqual(G.buildingStatus({ ...a, gap: 18 }, parcels, [], sb).err, 'bounds'); // 距地界 15～17.5 m
+  near(G.bNeed({ w: 20, d: 15, foot: 300, total: 300, gap: 5 }, 0.6, 2, sb), 30 * 25);
+  near(G.bNeed({ w: 20, d: 15, foot: 300, total: 1200 }, 0.6, 2, sb), 600);
+  const spaced = G.fitInside(face, bottom, 20, 15, sb, [], 5);
+  assert.strictEqual(G.buildingStatus({ ...spaced, gap: 5 }, parcels, [], sb).err, null);
+  // 角地：面積剛好、建物放得下、其餘土地仍是一整塊
+  for (const fromEnd of [false, true]) {
+    const c = G.cutForBuilding(face, bottom, fromEnd, 644, 20, 15, sb, [], 4);
+    assert.strictEqual(c.pieces.length, 2);
+    near(G.signedArea(c.pieces[0]), 644, 0.1);
+    near(total(c.pieces), 5000);
+    assert.strictEqual(G.buildingStatus({ ...c.fit, gap: 4 }, [{ poly: c.pieces[0] }], [], sb).err, null);
+  }
+  const wide = G.cutForBuilding(face, bottom, false, 3000, 20, 15, sb, []); // 需求大：仍切到剛好
+  near(G.signedArea(wide.pieces[0]), 3000, 0.1);
+  const tight = G.cutForBuilding(face, bottom, false, 100, 20, 10, sb, [], 3); // 需求小於建物含留設：放大到放得下
+  assert(G.signedArea(tight.pieces[0]) > 415 && G.signedArea(tight.pieces[0]) < 440);
+  assert.strictEqual(G.cutForBuilding(face, bottom, false, 416, 200, 200, sb, []), null);
+  assert.strictEqual(G.cutForBuilding(face, bottom, false, 6000, 20, 15, sb, []), null);
+  const saved = G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: face }], [], [], [], [{ ...fit, floors: 4, name: 'A', pid: 1, foot: 300, total: 1200 }], {}, [{ id: 1, name: 'A', foot: 300, total: 1200, w: 20 }]));
+  assert.strictEqual(saved.buildings[0].total, 1200);
+  assert.strictEqual(saved.plans[0].w, 20);
+  assert(G.toCsv([{ name: 'a', poly: face }], { bcr: 60, far: 200 }, saved.buildings).includes('600.00'));
 }
 console.log('合成案例全部通過');
 
