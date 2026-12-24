@@ -42,6 +42,22 @@
   #bar button.on { background: #1f5fbf; border-color: #1f5fbf; color: #fff; }
   #bar button:disabled { opacity: .45; }
   #bar .sp { flex: 1; }
+  .sheet { position: fixed; inset: 0; z-index: 10; overflow: auto; background: #e9e9e6; }
+  .sheetbar { position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 14px; background: #fff; border-bottom: 1px solid #ccc; }
+  .sheet tbody tr { cursor: default; }
+  #cmpBody { display: flex; gap: 12px; padding: 14px; align-items: flex-start; }
+  #cmpBody section { flex: 1 0 260px; max-width: 620px; padding: 10px; background: #fff; border-radius: 6px; }
+  #cmpBody canvas, #rptMap canvas { position: static; display: block; width: 100%; height: auto; cursor: default; border: 1px solid #999; }
+  #paper #rptMap canvas { width: 186mm; border: 0; } /* 固定紙面寬度，比例尺才準 */
+  #cmpBody h3 { margin: 0 0 6px; font-size: 17px; }
+  .warn { color: #b3261e; font-weight: bold; }
+  #paper { width: 210mm; min-height: 297mm; margin: 14px auto; padding: 12mm; background: #fff; font-size: 13px; }
+  #paper h1 { margin: 0 0 4px; font-size: 20px; text-align: center; }
+  #paper h2 { margin: 10px 0 3px; font-size: 14px; }
+  #paper table { font-size: 12px; } #paper td, #paper th { padding: 2px 4px; }
+  #paper p { margin: 4px 0; white-space: pre-line; }
+  #rptMeta { display: flex; justify-content: space-between; }
+  @page { size: A4 portrait; margin: 12mm; }
   /* ===== 手機版：地圖在上、操作面板在下 ===== */
   @media (max-width: 800px), (pointer: coarse) and (max-width: 1100px) {
     html, body { height: 100%; overscroll-behavior: none; }
@@ -56,6 +72,13 @@
     input[type=number], input[type=text], select { min-height: 38px; font-size: 16px; } /* 16px 避免 iOS 自動放大 */
     input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
     td, th { padding: 7px 4px; }
+  }
+  @media print {
+    body.printing { display: block; height: auto; }
+    body.printing > :not(#rpt), body.printing .sheetbar { display: none !important; }
+    body.printing #rpt { position: static; overflow: visible; background: none; }
+    body.printing #paper { width: auto; min-height: 0; margin: 0; padding: 0; }
+    #paper tr, #rptMap { break-inside: avoid; }
   }
 </style>
 </head>
@@ -83,7 +106,7 @@
   <div id="info"></div>
   <div class="row" id="nameRow">土地名稱 <input type="text" id="name" maxlength="20" placeholder="例：停車場" disabled></div>
 
-  <details id="sec-prj" open><summary>我的專案（存在這台裝置）</summary>
+  <details id="sec-prj" open><summary>我的專案（存在這台裝置）<span id="dirty" class="warn" hidden>・底圖未儲存</span></summary>
   <div class="row"><input type="text" id="pname" maxlength="40" placeholder="專案名稱" style="width:180px"><button id="pSave" class="primary">存專案</button><button id="pExport">匯出專案檔</button></div>
   <div id="plist"></div>
   <div class="row"><small>包含土地、分割結果、底圖、對位和參考 SHP。清除瀏覽器資料會一併刪掉，重要的請另外「匯出專案檔」；要開專案檔，用下面的匯入。</small></div>
@@ -126,6 +149,12 @@
     <label>周遭留設 <input type="number" id="pbSelGap" min="0" max="200" step="0.5" style="width:5em"> m</label></div>
   <small>所需土地＝「建築面積÷建蔽率」和「總樓地板面積÷容積率」取大者。「周遭留設」是這棟到地界和其他建物的最小距離（虛線框）；「直接切建地」的四向退縮只管到地界，兩者取大者。在「放建物」模式可拖動建物；紅色代表超出地界、退縮或重疊。概算，不含獎勵、停車、道路等限制。</small>
 
+  </details>
+  <details id="sec-cmp"><summary>方案比較</summary>
+  <div class="row"><input type="text" id="scName" maxlength="20" placeholder="甲案" style="width:9em"><button id="scSave" class="primary">把目前畫面存成一案</button></div>
+  <div id="scList"></div>
+  <div class="row"><button id="scCmp">並排比較</button></div>
+  <small>最多 6 案。存好甲案後，可接著改或按「復原」重做，再存成乙案。各案會跟著專案和方案檔一起保存；底圖共用。</small>
   </details>
   <details id="sec-shift"><summary>邊界平移分割</summary>
   <div class="row">平移距離 <input type="number" id="dist" min="0" step="0.5"> 公尺</div>
@@ -170,6 +199,7 @@
     <button id="shp">SHP（給圖台）</button>
     <button id="csv">面積表（Excel）</button>
     <button id="png">圖片</button>
+    <button id="report" class="primary">成果頁（列印／PDF）</button>
   </div>
   <div class="row"><small>進度會自動暫存在這支裝置的瀏覽器，不會上傳。</small> <button id="wipe">清除暫存</button></div>
 
@@ -189,6 +219,19 @@
   </div>
 </div>
 </div>
+</div>
+
+<div id="cmp" class="sheet" hidden>
+  <div class="sheetbar"><b>方案比較</b><span style="flex:1"></span><button id="cmpClose">關閉</button></div>
+  <div id="cmpBody"></div>
+</div>
+<div id="rpt" class="sheet" hidden>
+  <div class="sheetbar">標題 <input type="text" id="rptTitle" maxlength="60" style="width:16em">
+    備註 <input type="text" id="rptNote" maxlength="300" style="width:16em">
+    <label><input type="checkbox" id="rptImg"> 含底圖</label><label><input type="checkbox" id="rptDim" checked> 邊長</label>
+    <span style="flex:1"></span><button id="rptPrint" class="primary">列印／存成 PDF</button><button id="rptClose">關閉</button>
+    <small style="flex-basis:100%">要存 PDF：在列印視窗的「印表機」選「另存為 PDF」。縮放請選「預設」或 100%，比例尺才會正確。</small></div>
+  <div id="paper"><h1 id="rptHead"></h1><div id="rptMeta"></div><div id="rptMap"></div><div id="rptBody"></div></div>
 </div>
 
 <script id="core">
@@ -951,8 +994,8 @@ function zipStore(files) {
   return out;
 }
 
-const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}, plans = []) => JSON.stringify({
-  plans,
+const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}, plans = [], schemes = []) => JSON.stringify({
+  plans, schemes,
   app: 'land-split', version: 1,
   parcels: parcels.map(({ name, color, poly }) => ({ name, color, poly })),
   cuts: cuts.map(({ side, dist }) => ({ side: { a: side.a, b: side.b }, dist })),
@@ -962,8 +1005,30 @@ const toPlan = (parcels, cuts, texts, seams = [], buildings = [], zoning = {}, p
   zoning
 });
 
+// 每塊土地的建蔽率、容積率檢討（建物中心落在哪塊就算哪塊）；bcr、far 為小數，0＝未設定
+function lotStats(parcels, buildings, bcr, far) {
+  return parcels.map(p => {
+    const mine = buildings.filter(b => inside([(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2][1]) / 2], p.poly));
+    const area = Math.abs(signedArea(p.poly)), foot = mine.reduce((t, b) => t + bFoot(b), 0), total = mine.reduce((t, b) => t + bTotal(b), 0);
+    return { name: p.name, area, mine, foot, total, overB: bcr > 0 && foot > area * bcr + 0.5, overF: far > 0 && total > area * far + 0.5 };
+  });
+}
+function planStats({ parcels, buildings, plans }, bcr, far, sb) {
+  const lots = lotStats(parcels, buildings, bcr, far), sum = (list, k) => list.reduce((t, o) => t + o[k], 0), used = lots.filter(o => o.mine.length);
+  return { lots: lots.length, area: sum(lots, 'area'), used: sum(used, 'area'), rest: sum(lots, 'area') - sum(used, 'area'),
+    count: buildings.length, foot: buildings.reduce((t, b) => t + bFoot(b), 0), total: buildings.reduce((t, b) => t + bTotal(b), 0),
+    waiting: plans.filter(q => !buildings.some(b => b.pid === q.id)).map(q => q.name), over: used.filter(o => o.overB || o.overF).map(o => o.name),
+    bad: buildings.filter(b => buildingStatus(b, parcels, buildings.filter(o => o !== b), sb).err).map((b, i) => b.name || `建物 ${i + 1}`) };
+}
+// 能把 w×h 公尺放進 mmW×mmH 紙面的最大整數比例尺（回傳分母）
+function niceScale(w, h, mmW, mmH) {
+  const least = Math.max(w / mmW, h / mmH) * 1000;
+  for (let k = 10; k < 1e9; k *= 10) for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8]) if (m * k >= least) return Math.round(m * k);
+  return Math.ceil(least);
+}
+
 // 方案檔屬於外部輸入，逐欄檢查
-function parsePlan(json) {
+function parsePlan(json, inner = false) {
   const d = JSON.parse(json);
   const need = ok => { if (!ok) throw new Error('方案檔格式不正確'); };
   const pt = p => { need(Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)); return [p[0], p[1]]; };
@@ -997,6 +1062,12 @@ function parsePlan(json) {
     plans: (d.plans || []).slice(0, 100).map(q => {
       need(q && typeof q.name === 'string' && ['id', 'foot', 'total', 'w'].every(k => Number.isFinite(q[k]) && q[k] > 0));
       return { id: q.id, name: q.name.slice(0, 20), foot: q.foot, total: q.total, w: q.w, gap: q.gap >= 0 && q.gap <= 200 ? q.gap : 0 };
+    }),
+    // 存下的比較方案；各自是一份方案檔，內層不再往下讀
+    schemes: inner ? [] : (d.schemes || []).slice(0, 6).map(q => {
+      need(q && typeof q.name === 'string' && typeof q.json === 'string');
+      parsePlan(q.json, true);
+      return { name: q.name.slice(0, 20), json: q.json };
     })
   };
 }
@@ -1038,7 +1109,8 @@ function parseDxf(text) {
 <script>
 // ===== 畫面與操作 =====
 const $ = id => document.getElementById(id);
-const cv = $('cv'), ctx = cv.getContext('2d');
+const cv = $('cv');
+let ctx = cv.getContext('2d'), shot = null; // shot：離屏繪圖的設定（比較縮圖、成果頁）
 const COLORS = ['#cfe3ff', '#d9f2d0', '#ffe6c2', '#f3d6f0', '#fff3b0', '#cdeeee', '#ffd6d6', '#e3ddff'];
 
 let parcels = [], cuts = [], texts = [], seams = [], buildings = [], history = [], nextId = 1;
@@ -1052,7 +1124,8 @@ const center = b => [(b.rect[0][0] + b.rect[2][0]) / 2, (b.rect[0][1] + b.rect[2
 const readFloors = () => Math.max(1, Math.min(200, Math.round(parseFloat($('bfl').value) || 1)));
 let view = { x: 0, y: 0, s: 1 };
 let under = null, refRings = [], align = null; // 底圖 {bmp,t}、參考 SHP、兩點對位進度
-const imgOn = () => under !== null && $('showImg').checked;
+const imgOn = () => under !== null && (shot ? shot.img : $('showImg').checked);
+let schemes = []; // 比較用的方案 {name, json}
 let plans = [], bsel = null, placing = null, cutFor = null; // 建物清單、選取中的建物、待擺放、待切地
 
 const toScreen = p => [(p[0] - view.x) * view.s, (view.y - p[1]) * view.s];
@@ -1076,7 +1149,7 @@ function load(text) {
   if (!faces.length) { hint('圖檔中找不到封閉區塊。請確認是含線段的 DXF，且單位為公尺。'); return; }
   nextId = 1;
   parcels = faces.map(f => makeParcel(f));
-  texts = d.texts; cuts = []; seams = []; buildings = []; plans = []; bsel = null; history = []; future = [];
+  texts = d.texts; cuts = []; seams = []; buildings = []; plans = []; schemes = []; bsel = null; history = []; future = [];
   $('restoreRow').hidden = true;
   keepOverlay(had);
   clearSelection(); fit(); refresh(); afterLoad();
@@ -1227,10 +1300,31 @@ function drawAim() {
   ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10); ctx.stroke();
 }
 
+// 用同一套繪圖畫到另一張畫布；data 省略＝目前畫面。perM＝每公尺幾像素，省略＝自動塞滿
+function renderTo(w, h, opt, data = { parcels, seams, buildings }, perM = 0) {
+  const keep = { ctx, view, parcels, cuts, seams, buildings, sel, sideIdx, preview, maxRect, mode, align, aim, bsel }, had = [...picked];
+  const out = document.createElement('canvas');
+  out.width = Math.round(w * opt.ratio); out.height = Math.round(h * opt.ratio);
+  const pts = data.parcels.flatMap(p => p.poly), xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const s = perM || 0.92 * Math.min(w / (x1 - x0), h / (y1 - y0));
+  try {
+    ({ parcels, seams, buildings } = data);
+    ctx = out.getContext('2d'); shot = { ...opt, w, h };
+    view = { s, x: (x0 + x1 - w / s) / 2, y: (y0 + y1 + h / s) / 2 };
+    cuts = []; sel = sideIdx = preview = maxRect = align = aim = bsel = null; mode = 'select'; picked.clear();
+    draw();
+  } finally {
+    ({ ctx, view, parcels, cuts, seams, buildings, sel, sideIdx, preview, maxRect, mode, align, aim, bsel } = keep);
+    shot = null; had.forEach(id => picked.add(id));
+  }
+  return out;
+}
 function draw() {
-  const ratio = window.devicePixelRatio || 1;
+  const ratio = shot ? shot.ratio : window.devicePixelRatio || 1;
+  if (!shot) dirtyUi();
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.clientWidth, cv.clientHeight);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, shot ? shot.w : cv.clientWidth, shot ? shot.h : cv.clientHeight);
   if (imgOn()) {
     const { a, b, tx, ty } = under.t, [ox, oy] = toScreen([tx, ty]);
     ctx.save();
@@ -1250,7 +1344,7 @@ function draw() {
     ctx.strokeStyle = on ? '#1f5fbf' : '#333';
     ctx.stroke();
   }
-  if (refRings.length && $('showRef').checked) {
+  if (refRings.length && (shot ? shot.img : $('showRef').checked)) {
     ctx.strokeStyle = '#8b1fc4'; ctx.lineWidth = 2; ctx.setLineDash([9, 4]);
     refRings.forEach(r => { path(r); ctx.stroke(); });
     ctx.setLineDash([]);
@@ -1259,13 +1353,13 @@ function draw() {
   ctx.strokeStyle = '#777'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
   seams.forEach(l => { path(l); ctx.stroke(); });
   ctx.setLineDash([]);
-  if ($('showText').checked) for (const t of texts) label(t.t, ...toScreen(t.p), 12, '#666');
-  if ($('showDim').checked) {
+  if (!shot && $('showText').checked) for (const t of texts) label(t.t, ...toScreen(t.p), 12, '#666');
+  if (shot ? shot.dims : $('showDim').checked) {
     // 有選取時只標該塊，避免畫面擠滿
     // 預覽中只顯示分割後的新尺寸
     if (!preview) for (const p of (current() ? [current()] : parcels)) sides(p.poly).forEach(s => dimension(s, '#222', 13));
   }
-  if ($('showArea').checked) for (const p of parcels) {
+  if (shot || $('showArea').checked) for (const p of parcels) {
     if (preview && p.id === sel) continue;
     const [x, y] = toScreen(labelPoint(p.poly));
     label(p.name, x, y - 18, 14, '#000');
@@ -1432,6 +1526,7 @@ function refresh() {
   $('doMerge').disabled = picked.size < 2;
   $('apply').disabled = !preview;
   plansUi();
+  schemesUi();
   $('undo').disabled = !history.length;
   $('redo').disabled = !future.length;
   autosave();
@@ -1798,21 +1893,27 @@ $('apply').onclick = () => {
   }
   hint('分割完成。可繼續點下一塊土地，或按「復原」。');
 };
+// 換方案時建蔽率、容積率也一起換，復原／重做要能換回來
+const withZoning = h => h.zoning ? { ...snapshot(), zoning: zoningNow() } : snapshot();
+const useZoning = z => { if (z) { $('bcr').value = z.bcr || ''; $('far').value = z.far || ''; } };
 $('undo').onclick = () => {
   const h = history.pop();
   if (!h) return;
-  future.push(snapshot());
+  future.push(withZoning(h));
   ({ parcels, cuts, seams, buildings, plans, nextId } = h);
+  useZoning(h.zoning);
   clearSelection(); refresh();
 };
 $('redo').onclick = () => {
   const h = future.pop();
   if (!h) return;
-  history.push(snapshot());
+  history.push(withZoning(h));
   ({ parcels, cuts, seams, buildings, plans, nextId } = h);
+  useZoning(h.zoning);
   clearSelection(); refresh();
 };
 document.addEventListener('keydown', e => {
+  if (!$('cmp').hidden || !$('rpt').hidden) { if (e.key === 'Escape') closeSheets(); return; }
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) return;
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); $('undo').click(); }
@@ -1835,7 +1936,7 @@ function exportFile(ext, make) {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
   download(new Blob([make()]), ext);
 }
-$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans));
+$('save').onclick = () => exportFile('.json', () => toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans, schemes));
 $('dxf').onclick = () => exportFile('.dxf', () => toDxf(parcels, buildings));
 $('shp').onclick = () => {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
@@ -1861,7 +1962,7 @@ function autosave() {
   saveTimer = setTimeout(() => {
     if (!parcels.length) return;
     try {
-      localStorage.setItem(AUTOKEY, JSON.stringify({ t: Date.now(), name: $('fname').value, plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans) }));
+      localStorage.setItem(AUTOKEY, JSON.stringify({ t: Date.now(), name: $('fname').value, plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans, schemes) }));
     } catch (err) { console.warn('自動暫存失敗（容量不足或瀏覽器禁止）', err); }
   }, 500);
 }
@@ -1874,6 +1975,7 @@ function readAutosave() {
 }
 $('restore').onclick = () => {
   const d = readAutosave();
+  if (d && parcels.length && overlayDirty() && !confirm(LOSE)) return;
   if (!d) { hint('找不到可還原的暫存。'); $('restoreRow').hidden = true; return; }
   try { loadPlan(d.plan); $('fname').value = d.name || '分割方案'; } catch (err) { hint('暫存內容無法讀取。'); }
 };
@@ -1896,10 +1998,10 @@ function loadPlan(text) {
   const d = parsePlan(text);
   nextId = 1;
   parcels = d.parcels.map(p => ({ ...makeParcel(p.poly, p.name), color: p.color }));
-  cuts = d.cuts; texts = d.texts; seams = d.seams; plans = d.plans; bsel = null; buildings = d.buildings.map(b => ({ ...b, id: newBid() })); history = []; future = [];
+  cuts = d.cuts; texts = d.texts; seams = d.seams; plans = d.plans; schemes = d.schemes; bsel = null; buildings = d.buildings.map(b => ({ ...b, id: newBid() })); history = []; future = [];
   $('restoreRow').hidden = true;
   keepOverlay(had);
-  $('bcr').value = d.zoning.bcr || ''; $('far').value = d.zoning.far || '';
+  useZoning(d.zoning);
   clearSelection(); fit(); refresh(); afterLoad();
   hint(`已開啟方案，共 ${parcels.length} 塊土地。${under ? '接著按「兩點對位」把底圖對上。' : ''}`);
 }
@@ -1915,8 +2017,10 @@ $('file').onchange = async e => {
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
   catch (err) { console.warn('非 UTF-8，改用 Big5', err); text = new TextDecoder('big5').decode(buf); }
   const isPlan = f.name.toLowerCase().endsWith('.json');
+  const isProject = isPlan && text.includes('"kind":"land-project"');
+  if (overlayDirty() && (parcels.length || isProject) && !confirm(LOSE)) return; // 先放底圖、後匯入土地會保留，不必問
   try {
-    if (isPlan && text.includes('"kind":"land-project"')) { await openProject(parseProject(text)); return; }
+    if (isProject) { await openProject(parseProject(text)); return; }
     if (isPlan) loadPlan(text); else load(text);
     $('fname').value = f.name.replace(/\.[^.]+$/, '').slice(0, 40);
     if (!isPlan) $('fname').value += '_分割';
@@ -1938,6 +2042,18 @@ function overlayUi() {
   $('imgOpt').hidden = $('mImg').hidden = !under;
   $('refRow').hidden = !refRings.length;
 }
+// 底圖、對位、參考 SHP 只有「存專案」才留得住；和上次存的不同就提醒
+let savedOverlay = null;
+const overlayNow = () => ({ blob: under && under.blob, t: under && JSON.stringify(under.t), ref: refRings });
+const overlayDirty = () => {
+  if (!under && !refRings.length) return false;
+  const n = overlayNow();
+  return !savedOverlay || ['blob', 't', 'ref'].some(k => n[k] !== savedOverlay[k]);
+};
+const markSaved = () => { savedOverlay = overlayNow(); dirtyUi(); };
+function dirtyUi() { $('dirty').hidden = !overlayDirty(); }
+window.addEventListener('beforeunload', e => { if (overlayDirty()) { e.preventDefault(); e.returnValue = ''; } });
+const LOSE = '底圖或對位還沒存進專案，換檔後會消失。要繼續嗎？';
 function removeImage() {
   if (under) under.bmp.close();
   under = null; align = null;
@@ -2060,12 +2176,10 @@ function planSummary(bcr, far) {
   const line = (title, sum, area, cap) => `　${title} ${fmt(sum, 0)} ÷ ${fmt(area, 0)} ＝ ${pc(sum / area)}` +
     (!cap ? '' : sum <= area * cap + 0.5 ? `（上限 ${pc(cap)}，還可建 ${fmt(Math.max(area * cap - sum, 0), 0)} ㎡）` : `（⚠ 超過上限 ${pc(cap)}，多 ${fmt(sum - area * cap, 0)} ㎡）`);
   const out = [], empty = [];
-  for (const p of parcels) {
-    const mine = buildings.filter(b => inside(center(b), p.poly));
-    if (!mine.length) { empty.push(p); continue; }
-    out.push(`【${p.name}】${fmt(p.area, 0)} ㎡：${mine.map(b => b.name || '建物').join('、')}`,
-      line('建蔽率', mine.reduce((t, b) => t + bFoot(b), 0), p.area, bcr),
-      line('容積率', mine.reduce((t, b) => t + bTotal(b), 0), p.area, far));
+  for (const o of lotStats(parcels, buildings, bcr, far)) {
+    if (!o.mine.length) { empty.push(o); continue; }
+    out.push(`【${o.name}】${fmt(o.area, 0)} ㎡：${o.mine.map(b => b.name || '建物').join('、')}`,
+      line('建蔽率', o.foot, o.area, bcr), line('容積率', o.total, o.area, far));
   }
   if (empty.length) {
     const land = empty.reduce((t, p) => t + p.area, 0);
@@ -2265,6 +2379,133 @@ function applyLot() {
   refresh();
 }
 
+// ===== 方案比較 =====
+const el = (tag, text = '', cls = '') => { const n = document.createElement(tag); n.textContent = text; n.className = cls; return n; };
+const btn = (text, run) => { const b = el('button', text); b.onclick = run; return b; };
+function tableOf(head, rows) {
+  const t = el('table'), h = t.createTHead().insertRow(), body = t.createTBody();
+  head.forEach(c => h.append(el('th', c)));
+  rows.forEach(r => { const tr = body.insertRow(); r.forEach(c => tr.append(c instanceof Node ? c : el('td', c))); });
+  return t;
+}
+const closeSheets = () => { $('cmp').hidden = $('rpt').hidden = true; $('cmpBody').replaceChildren(); $('rptMap').replaceChildren(); };
+const schemeJson = () => toPlan(parcels, cuts, [], seams, buildings, zoningNow(), plans);
+const sameKey = json => JSON.stringify(parsePlan(json, true));
+const nextScheme = () => [...'甲乙丙丁戊己'].map(c => c + '案').find(n => !schemes.some(q => q.name === n)) || '新案';
+let schemeKey = ''; // 清單沒變就不重畫
+function schemesUi() {
+  $('scName').placeholder = nextScheme();
+  $('scCmp').disabled = !schemes.length;
+  const key = JSON.stringify(schemes.map(q => q.name));
+  if (key === schemeKey) return;
+  schemeKey = key;
+  $('scList').replaceChildren(...schemes.map(({ name }) => {
+    const row = el('div', '', 'row'), title = el('span', name);
+    title.style.flex = '1';
+    row.append(title, btn('切換到此案', () => useScheme(name)), btn('✕', () => {
+      if (!confirm(`刪除「${name}」？刪掉就無法復原。`)) return;
+      schemes = schemes.filter(q => q.name !== name); refresh();
+    }));
+    return row;
+  }));
+}
+$('scSave').onclick = () => {
+  if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+  const name = $('scName').value.trim() || nextScheme(), old = schemes.some(q => q.name === name);
+  if (old && !confirm(`已有「${name}」，要用目前畫面覆蓋嗎？`)) return;
+  if (!old && schemes.length >= 6) { hint('最多存 6 案，請先刪掉不要的。'); return; }
+  const item = { name, json: schemeJson() };
+  schemes = old ? schemes.map(q => q.name === name ? item : q) : [...schemes, item];
+  $('scName').value = '';
+  hint(`已存成「${name}」。可繼續修改，再存成另一案來比較。`);
+  refresh();
+};
+function useScheme(name) {
+  const d = parsePlan(schemes.find(q => q.name === name).json, true);
+  history.push({ ...snapshot(), zoning: zoningNow() });
+  if (history.length > 200) history.shift();
+  future = [];
+  parcels = d.parcels.map(p => ({ ...makeParcel(p.poly, p.name), color: p.color }));
+  cuts = d.cuts; seams = d.seams; plans = d.plans; buildings = d.buildings.map(b => ({ ...b, id: newBid() }));
+  useZoning(d.zoning);
+  bsel = null; clearSelection();
+  hint(`已切換到「${name}」。要回到剛才的畫面，按「復原」。`);
+  refresh();
+}
+$('scCmp').onclick = () => {
+  const now = sameKey(schemeJson()), all = schemes.map(q => ({ name: q.name, d: parsePlan(q.json, true) }));
+  if (parcels.length && !schemes.some(q => sameKey(q.json) === now)) all.push({ name: '目前畫面（未存成方案）', d: JSON.parse(now) });
+  const m2 = v => `${fmt(v, 0)} ㎡`;
+  $('cmpBody').replaceChildren(...all.map(({ name, d }) => {
+    const data = { parcels: d.parcels.map((p, i) => ({ ...p, id: i + 1, area: signedArea(p.poly) })), seams: d.seams, buildings: d.buildings.map((b, i) => ({ ...b, id: i + 1 })) };
+    const { bcr, far } = d.zoning, st = planStats({ ...data, plans: d.plans }, bcr / 100, far / 100, readSetbacks());
+    const cell = (list, ok) => el('td', list.length ? '⚠ ' + list.join('、') : ok, list.length ? 'warn' : '');
+    const box = el('section');
+    box.append(el('h3', name), renderTo(560, 400, { ratio: 2, img: false, dims: false }, data), tableOf([], [
+      ['土地塊數', `${st.lots} 塊`], ['基地面積', m2(st.area)], ['建物', `${st.count} 棟`],
+      ['建築面積合計', m2(st.foot)], ['總樓地板合計', m2(st.total)],
+      ['有建物的土地', m2(st.used)], ['剩餘土地', m2(st.rest)],
+      ['建蔽率／容積率上限', `${bcr ? fmt(bcr, 0) + '%' : '未填'}／${far ? fmt(far, 0) + '%' : '未填'}`],
+      ['超過上限的土地', bcr || far ? cell(st.over, '無') : '未檢討'],
+      ['建物位置有問題', cell(st.bad, '無')], ['尚未擺放', cell(st.waiting, '無')]]));
+    return box;
+  }));
+  $('cmp').hidden = false;
+};
+$('cmpClose').onclick = closeSheets;
+
+// ===== 成果頁（A4，一般案件一頁） =====
+const MAP_W = 186, PX = 5; // 圖面公釐與每公釐像素
+function reportUi() {
+  const [bcr, far] = ratios(), sb = readSetbacks(), pc = v => `${fmt(v * 100, 1)}%`;
+  const MAP_H = Math.max(105, Math.min(165, 184 - 6.2 * (parcels.length + buildings.length))); // 表格列少就放大圖面
+  const xs = parcels.flatMap(p => p.poly.map(q => q[0])), ys = parcels.flatMap(p => p.poly.map(q => q[1]));
+  const N = niceScale(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), MAP_W - 16, MAP_H - 22), perM = PX * 1000 / N;
+  const map = renderTo(MAP_W * PX, MAP_H * PX, { ratio: 2.4, img: $('rptImg').checked, dims: $('rptDim').checked }, undefined, perM);
+  // 比例尺條與指北
+  const c = map.getContext('2d'), H = MAP_H * PX, bar = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].filter(v => v * perM <= 220).pop() || 1, L = bar * perM;
+  c.strokeStyle = '#999'; c.lineWidth = 2; c.strokeRect(1, 1, MAP_W * PX - 2, H - 2);
+  c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(8, H - 40, L + 60, 34);
+  c.strokeStyle = c.fillStyle = '#000'; c.lineWidth = 2; c.font = '13px "Microsoft JhengHei", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  c.beginPath(); c.moveTo(20, H - 20); c.lineTo(20, H - 12); c.lineTo(20 + L, H - 12); c.lineTo(20 + L, H - 20); c.stroke();
+  c.fillText('0', 20, H - 25); c.fillText(`${bar} m`, 20 + L, H - 25);
+  const X = MAP_W * PX - 26;
+  c.beginPath(); c.moveTo(X, 24); c.lineTo(X - 8, 50); c.lineTo(X, 44); c.lineTo(X + 8, 50); c.closePath(); c.fill(); c.fillText('N', X, 19);
+  $('rptMap').replaceChildren(map);
+
+  $('rptHead').textContent = $('rptTitle').value.trim() || '土地分割規劃';
+  $('rptMeta').replaceChildren(el('span', `製表日期：${new Date().toLocaleDateString('zh-TW')}`), el('span', `比例尺 1：${N.toLocaleString('zh-TW')}（A4 原尺寸列印）`));
+  const lots = lotStats(parcels, buildings, bcr, far), all = lots.reduce((t, o) => t + o.area, 0);
+  const ratio = (v, cap, over) => el('td', v + (cap ? `／${pc(cap)}` : ''), over ? 'warn' : '');
+  const body = [el('h2', '土地面積與檢討'), tableOf(['土地', '面積(㎡)', '面積(坪)', '建物', '建蔽率' + (bcr ? '／上限' : ''), '容積率' + (far ? '／上限' : ''), '檢討'], [
+    ...lots.map(o => [o.name, fmt(o.area), fmt(o.area * PING), o.mine.map(b => b.name || '建物').join('、') || '－',
+      o.mine.length ? ratio(pc(o.foot / o.area), bcr, o.overB) : '－', o.mine.length ? ratio(pc(o.total / o.area), far, o.overF) : '－',
+      !o.mine.length ? '－' : !bcr && !far ? '未檢討' : o.overB || o.overF ? el('td', '超過上限', 'warn') : '符合']),
+    ['合計', fmt(all), fmt(all * PING), `${buildings.length} 棟`, '', '', '']])];
+  if (buildings.length) body.push(el('h2', '建物'), tableOf(['建物', '所在土地', '建築面積(㎡)', '總樓地板(㎡)', '樓層', '面寬×深(m)', '周遭留設(m)', '位置'], buildings.map(b => {
+    const st = statusOf(b);
+    return [b.name || '建物', st.parcel ? st.parcel.name : '－', fmt(bFoot(b), 0), fmt(bTotal(b), 0), String(b.floors || 1), `${fmt(b.w, 1)}×${fmt(b.d, 1)}`, String(b.gap || 0), st.err ? el('td', ERR_TEXT[st.err], 'warn') : '符合'];
+  })));
+  const waiting = plans.filter(q => !buildings.some(b => b.pid === q.id));
+  if (waiting.length) body.push(el('p', `尚未擺放、未計入：${waiting.map(q => q.name).join('、')}`, 'warn'));
+  if (sb.front || sb.back || sb.left || sb.right) body.push(el('p', `四向退縮：前 ${sb.front}、後 ${sb.back}、左 ${sb.left}、右 ${sb.right} m`));
+  if ($('rptNote').value.trim()) body.push(el('p', `備註：${$('rptNote').value.trim()}`));
+  body.push(el('p', '本頁為規劃討論用概算，未計容積獎勵、免計容積、停車、道路及其他法令限制；正式分割與面積以地政機關測量為準。圖面上方為座標北。'));
+  $('rptBody').replaceChildren(...body);
+}
+$('report').onclick = () => {
+  if (!parcels.length) { hint('請先匯入圖檔。'); return; }
+  $('rptTitle').value = $('rptTitle').value || $('pname').value.trim() || $('fname').value.trim();
+  $('rptImg').checked = imgOn(); $('rptImg').disabled = !under && !refRings.length; $('rptDim').checked = $('showDim').checked;
+  reportUi(); $('rpt').hidden = false; $('rpt').scrollTop = 0;
+};
+['rptTitle', 'rptNote'].forEach(id => { $(id).onchange = reportUi; });
+['rptImg', 'rptDim'].forEach(id => { $(id).onchange = reportUi; });
+$('rptPrint').onclick = () => { reportUi(); window.print(); };
+window.addEventListener('beforeprint', () => document.body.classList.toggle('printing', !$('rpt').hidden));
+window.addEventListener('afterprint', () => document.body.classList.remove('printing'));
+$('rptClose').onclick = closeSheets;
+
 // ===== 本機專案（IndexedDB，不上傳） =====
 function projectStore(mode, run) {
   return new Promise((ok, fail) => {
@@ -2287,7 +2528,7 @@ const toBase64 = blob => new Promise((ok, fail) => {
 const projectName = () => ($('pname').value.trim() || $('fname').value.trim() || '未命名').slice(0, 40);
 async function projectText() {
   return JSON.stringify({
-    kind: 'land-project', name: projectName(), plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans),
+    kind: 'land-project', name: projectName(), plan: toPlan(parcels, cuts, texts, seams, buildings, zoningNow(), plans, schemes),
     img: under ? { type: under.blob.type || 'image/png', data: await toBase64(under.blob), t: under.t } : null,
     refRings, showImg: $('showImg').checked, imgAlpha: Number($('imgAlpha').value), fillAlpha: Number($('fillAlpha').value),
     datum: $('datum').value, adjE: Number($('adjE').value) || 0, adjN: Number($('adjN').value) || 0
@@ -2306,7 +2547,7 @@ async function openProject(d) {
   $('showImg').checked = d.showImg; $('imgAlpha').value = d.imgAlpha; $('fillAlpha').value = d.fillAlpha;
   $('datum').value = d.datum; $('adjE').value = d.adjE; $('adjN').value = d.adjN;
   $('pname').value = $('fname').value = d.name;
-  syncImgTools(); overlayUi(); setMode('select'); draw();
+  syncImgTools(); overlayUi(); setMode('select'); markSaved(); draw();
   hint(`已開啟專案「${d.name}」。`);
 }
 let openName = ''; // 目前開著的專案；同名存回去不再詢問
@@ -2337,8 +2578,9 @@ $('pSave').onclick = async () => {
   const name = projectName();
   try {
     if (name !== openName && await projectStore('readonly', st => st.getKey(name)) !== undefined && !confirm(`已有「${name}」，要覆蓋嗎？`)) return;
-    const json = await projectText();
+    const was = overlayNow(), json = await projectText();
     await projectStore('readwrite', st => st.put({ name, t: Date.now(), json }));
+    savedOverlay = was; dirtyUi();
     openName = name; $('pname').value = name;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
     hint(`已存專案「${name}」。`);
@@ -2347,7 +2589,7 @@ $('pSave').onclick = async () => {
 };
 $('pExport').onclick = async () => {
   if (!parcels.length) { hint('請先匯入圖檔。'); return; }
-  try { download(new Blob([await projectText()]), '_專案.json'); }
+  try { const was = overlayNow(); download(new Blob([await projectText()]), '_專案.json'); savedOverlay = was; dirtyUi(); }
   catch (err) { console.error(err); hint('匯出失敗。'); }
 };
 listProjects();

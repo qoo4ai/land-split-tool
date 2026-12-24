@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,rectAt,resizeRect,fitInside,cutForBuilding}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,rectAt,resizeRect,fitInside,cutForBuilding,lotStats,planStats,niceScale}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -246,6 +246,23 @@ assert(G.signedArea(T) > rt.w * rt.d);
   near(Math.hypot(sized[1][0] - sized[0][0], sized[1][1] - sized[0][1]), 30, 1e-6);
   near(Math.hypot(sized[3][0] - sized[0][0], sized[3][1] - sized[0][1]), 10, 1e-6);
   [0, 1].forEach(k => near(sized[0][k] + sized[2][k], turned[0][k] + turned[2][k], 1e-6));
+  // 分地檢討、方案比較、比例尺
+  {
+    const box = (x, w, h) => [[x, 0], [x + w, 0], [x + w, h], [x, h]], P = [{ name: 'A', poly: box(0, 20, 20) }, { name: 'B', poly: box(20, 30, 20) }];
+    const B = [{ id: 1, pid: 1, name: 'x', foot: 100, total: 900, w: 10, d: 10, rect: [[5, 5], [15, 5], [15, 15], [5, 15]] }];
+    const [a, b] = G.lotStats(P, B, 0.5, 2);
+    assert(!a.overB && a.overF && !b.overF && b.mine.length === 0);
+    const st = G.planStats({ parcels: P, buildings: B, plans: [{ id: 1, name: 'x' }, { id: 2, name: 'y' }] }, 0.5, 2, { front: 0, back: 0, left: 0, right: 0 });
+    near(st.used, 400); near(st.rest, 600);
+    assert.deepStrictEqual([st.over, st.waiting, st.bad], [['A'], ['y'], []]);
+    assert.strictEqual(G.niceScale(100, 60, 170, 100), 600);
+    assert.strictEqual(G.niceScale(170, 10, 170, 100), 1000);
+    const one = G.toPlan([{ name: 'a', color: '#cfe3ff', poly: face }], [], []);
+    const many = G.toPlan([{ name: 'a', color: '#cfe3ff', poly: face }], [], [], [], [], {}, [], [{ name: '甲案', json: one }]);
+    assert.strictEqual(G.parsePlan(many).schemes[0].name, '甲案');
+    assert.strictEqual(G.parsePlan(one).schemes.length, 0);
+    assert.throws(() => G.parsePlan(many.replace('land-split\\\"', 'x\\\"')));
+  }
   const saved = G.parsePlan(G.toPlan([{ name: 'a', color: '#cfe3ff', poly: face }], [], [], [], [{ ...fit, floors: 4, name: 'A', pid: 1, foot: 300, total: 1200 }], {}, [{ id: 1, name: 'A', foot: 300, total: 1200, w: 20 }]));
   assert.strictEqual(saved.buildings[0].total, 1200);
   assert.strictEqual(saved.plans[0].w, 20);
