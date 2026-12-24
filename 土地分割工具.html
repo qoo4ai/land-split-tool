@@ -191,7 +191,7 @@
   </details>
   <details id="sec-show"><summary>顯示</summary>
   <div class="row">
-    <label><input type="checkbox" id="showDim" checked> 邊長尺寸</label>
+    <label><input type="checkbox" id="showDim" checked> 邊長尺寸（含建物寬深）</label>
     <label><input type="checkbox" id="showArea" checked> 面積</label>
     <label><input type="checkbox" id="showText"> 原圖文字</label>
   </div>
@@ -1304,6 +1304,25 @@ function offsetMark(side, dist) {
   label('平移 ' + fmt(dist) + ' m', x, y, 15, '#c0261c');
 }
 
+// 建物寬、深：標在外側，擠不下換對邊或再往外，最後才標內側
+function buildingDims(rect, color) {
+  if (!(shot ? shot.dims : $('showDim').checked)) return;
+  const r = rect.map(toScreen), mid = [0, 1].map(k => (r[0][k] + r[2][k]) / 2);
+  for (const [word, i, j, k, l] of [['寬', 0, 1, 3, 2], ['深', 1, 2, 0, 3]]) {
+    const v = sub(r[j], r[i]), L = len(v);
+    if (L < 14) continue; // 太短就不標，放大後出現
+    let ang = Math.atan2(v[1], v[0]);
+    if (ang > Math.PI / 2) ang -= Math.PI;
+    if (ang < -Math.PI / 2) ang += Math.PI;
+    const at = (a, b, t, off) => { // off>0 在建物外側
+      const p = [0, 1].map(q => a[q] + (b[q] - a[q]) * t), m = [0, 1].map(q => (a[q] + b[q]) / 2 - mid[q]), M = len(m) || 1;
+      return p.map((q, n) => q + m[n] / M * off);
+    };
+    const spots = [11, 24, 38, -11].flatMap(off => [.5, .3, .7].flatMap(t => [at(r[i], r[j], t, off), at(r[k], r[l], t, off)]));
+    const text = fmt(len(sub(rect[j], rect[i])), 1) + ' m';
+    tags.push({ lines: [[`${word} ${text}`], [text]], size: 13, color, prio: 1.2, angle: ang, spots });
+  }
+}
 function drawBuilding({ rect, w, d, floors, name, foot, id, gap }, ghost) {
   if (gap > 0) { path(inflate(rect, gap)); ctx.closePath(); ctx.strokeStyle = '#b26a00'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]); }
   if (!ghost && id) ghost = buildingStatus({ rect, gap }, parcels, buildings.filter(o => o.id !== id), readSetbacks()).err ? 'bad' : '';
@@ -1314,6 +1333,7 @@ function drawBuilding({ rect, w, d, floors, name, foot, id, gap }, ghost) {
   if (preview && preview.lotFor && !id) return; // 切地預覽只標面積，名稱已在原建物上
   const deck = floors > 1 ? `・${floors} 層` : '';
   tags.push({ lines: name ? [[name, `${fmt(foot, 0)} ㎡${deck}`], [name]] : [[`建物 ${w} × ${d} m${deck}`], ['建物']], size: 14, color: '#000', prio: 1, force: true, spots: [[x, y], [x, y - 20], [x, y + 20]] });
+  buildingDims(rect, '#0b4a9e');
   if (id && id === bsel) { path(rect); ctx.closePath(); ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 4; ctx.stroke(); }
 }
 
