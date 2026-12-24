@@ -12,15 +12,23 @@
   #top { margin: 0; padding: 8px 14px; font-size: 20px; font-weight: bold; color: #fff; background: #1f5fbf; flex: none; }
   #wrap { flex: 1; display: flex; min-height: 0; }
   #side { width: 390px; padding: 14px; overflow-y: auto; border-right: 1px solid #ccc; background: #f7f7f5; }
-  #main { flex: 1; position: relative; overflow: hidden; background: #fff; }
+  #stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #tip { flex: none; height: 64px; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: #fff3c4; border-bottom: 1px solid #e0cf8a; }
+  #main { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #fff; }
   canvas { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
-  h2 { font-size: 16px; margin: 16px 0 6px; }
   button { font: inherit; padding: 6px 10px; border: 1px solid #888; border-radius: 6px; background: #fff; cursor: pointer; }
   button:disabled { opacity: .4; cursor: default; }
   button.on, button.primary { background: #1f5fbf; border-color: #1f5fbf; color: #fff; }
   input[type=number], input[type=text] { font: inherit; width: 130px; padding: 5px; }
   .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
-  #hint { background: #fff3c4; padding: 8px; border-radius: 6px; margin: 10px 0; }
+  #hint { flex: 1; max-height: 100%; overflow-y: auto; }
+  #apply:disabled { display: none; }
+  #apply { flex: none; }
+  details { border-top: 1px solid #ddd; }
+  summary { font-weight: bold; padding: 9px 0; cursor: pointer; }
+  details[open] { padding-bottom: 10px; }
+  #tool { position: sticky; top: -14px; z-index: 2; background: #f7f7f5; }
+  #nameRow:has(input:disabled) { display: none; }
   #info { white-space: pre-line; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   td, th { border-bottom: 1px solid #ddd; padding: 3px; text-align: right; }
@@ -39,14 +47,15 @@
     html, body { height: 100%; overscroll-behavior: none; }
     body { height: 100vh; height: 100dvh; font-size: 15px; }
     #wrap { flex-direction: column; }
-    #main { order: 1; flex: 0 0 52%; min-height: 200px; }
+    #stage { order: 1; flex: 0 0 56%; min-height: 250px; }
+    #tip { height: 68px; font-size: 14px; }
+    #tool { top: -10px; }
     #side { order: 2; width: 100%; flex: 1 1 0; border-right: 0; border-top: 2px solid #999;
             padding: 10px 12px calc(14px + env(safe-area-inset-bottom)); -webkit-overflow-scrolling: touch; }
     button { min-height: 40px; padding: 8px 12px; }
     input[type=number], input[type=text], select { min-height: 38px; font-size: 16px; } /* 16px 避免 iOS 自動放大 */
     input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; }
     td, th { padding: 7px 4px; }
-    #hint { position: sticky; top: -10px; z-index: 2; }
   }
 </style>
 </head>
@@ -54,15 +63,7 @@
 <h1 id="top">土地規劃工具</h1>
 <div id="wrap">
 <div id="side">
-  <h2 style="margin-top:0">我的專案（存在這台裝置）</h2>
-  <div class="row"><input type="text" id="pname" maxlength="40" placeholder="專案名稱" style="width:180px"><button id="pSave" class="primary">存專案</button><button id="pExport">匯出專案檔</button></div>
-  <div id="plist"></div>
-  <div class="row"><small>包含土地、分割結果、底圖、對位和參考 SHP。清除瀏覽器資料會一併刪掉，重要的請另外「匯出專案檔」；要開專案檔，用下面的匯入。</small></div>
-  <h2>匯入（DXF、方案檔或專案檔）</h2>
-  <div class="row"><input type="file" id="file"></div>
-  <div class="row" id="restoreRow" hidden><button id="restore" class="primary">繼續上次的方案</button><small id="restoreInfo"></small></div>
-  <div id="hint">請先選擇 DXF 圖檔或方案檔（底圖可先放、後放都行）。</div>
-
+  <div id="tool">
   <div id="lineOpt" hidden>
     <div class="row">切線方向
       <select id="lineDir">
@@ -78,13 +79,24 @@
     <div class="row"><button id="measBack">退一點</button><button id="measClear">清除量測</button></div>
   </div>
   <div class="row" id="mergeRow" hidden><button id="doMerge" class="primary" disabled>確定合併</button></div>
+  </div>
   <div id="info"></div>
+  <div class="row" id="nameRow">土地名稱 <input type="text" id="name" maxlength="20" placeholder="例：停車場" disabled></div>
 
-  <h2>底圖與套疊</h2>
+  <details id="sec-prj" open><summary>我的專案（存在這台裝置）</summary>
+  <div class="row"><input type="text" id="pname" maxlength="40" placeholder="專案名稱" style="width:180px"><button id="pSave" class="primary">存專案</button><button id="pExport">匯出專案檔</button></div>
+  <div id="plist"></div>
+  <div class="row"><small>包含土地、分割結果、底圖、對位和參考 SHP。清除瀏覽器資料會一併刪掉，重要的請另外「匯出專案檔」；要開專案檔，用下面的匯入。</small></div>
+  </details>
+  <details id="sec-in" open><summary>匯入（DXF、方案檔或專案檔）</summary>
+  <div class="row"><input type="file" id="file"></div>
+  <div class="row" id="restoreRow" hidden><button id="restore" class="primary">繼續上次的方案</button><small id="restoreInfo"></small></div>
+  </details>
+  <details id="sec-img"><summary>底圖與套疊</summary>
   <div class="row"><label>圖片 <input type="file" id="imgFile" accept="image/*"></label></div>
   <div class="row"><label>參考 SHP（選 .shp）<input type="file" id="shpFile" accept=".shp"></label></div>
   <div id="imgOpt" hidden>
-    <div class="row"><label><input type="checkbox" id="showImg" checked> 顯示底圖</label><small>取消勾選＝單純地籍圖。按下方「圖片」匯出目前畫面。</small></div>
+    <div class="row"><label><input type="checkbox" id="showImg" checked> 顯示底圖</label><small>取消勾選＝單純地籍圖。用「匯出」區的「圖片」可存下目前畫面。</small></div>
     <div class="row">圖片濃度 <input type="range" id="imgAlpha" min="0.1" max="1" step="0.05" value="1"></div>
     <div class="row">土地色塊 <input type="range" id="fillAlpha" min="0" max="1" step="0.05" value="0.2"></div>
     <div class="row"><button id="twoPt" class="primary">兩點對位</button><label><input type="checkbox" id="dragImg" checked> 拖曳＝移動圖片</label></div>
@@ -97,26 +109,31 @@
   </div>
   <div class="row" id="refRow" hidden><label><input type="checkbox" id="showRef" checked> 顯示參考 SHP（紫色虛線）</label><button id="refClear">移除 SHP</button></div>
 
-  <h2>建物規劃（先定建物，再反推土地）</h2>
+  </details>
+  <details id="sec-plan"><summary>建物規劃（先定建物，再反推土地）</summary>
+  <div class="row">建蔽率 <input type="number" id="bcr" min="0" step="5" style="width:70px"> %
+    容積率 <input type="number" id="far" min="0" step="10" style="width:70px"> %</div>
+  <div class="row" id="sbNote" hidden></div>
   <div class="row">名稱 <input type="text" id="pbName" maxlength="20" placeholder="例：辦公棟" style="width:9em"></div>
   <div class="row">建築面積 <input type="number" id="pbFoot" min="1" step="10" style="width:6em"> ㎡
-    面寬 <input type="number" id="pbW" min="1" step="1" style="width:5em"> m</div>
+    面寬 <input type="number" id="pbW" min="1" step="1" placeholder="可留空" style="width:5em"> m</div>
   <div class="row">總樓地板面積 <input type="number" id="pbTotal" min="1" step="10" style="width:7em"> ㎡ </div>
-  <div class="row">周遭留設 <input type="number" id="pbGap" min="0" max="200" step="0.5" value="0" style="width:5em"> m <button id="pbAdd" class="primary">加入清單</button></div>
+  <div class="row">周遭留設 <input type="number" id="pbGap" min="0" max="200" step="0.5" value="0" style="width:5em"> m <button id="pbAdd" class="primary">加入清單</button><button id="pbCancel" hidden>取消</button></div>
   <div id="pbList"></div>
   <div id="pbSum" style="white-space:pre-line"></div>
   <div class="row" id="pbTools" hidden><button id="pbCcw">↺</button><button id="pbCw">↻</button><label><input type="checkbox" id="pbFine"> 細轉</label>
     <button id="pbAlign">對齊地界</button><button id="pbCut" class="primary">切出土地</button><button id="pbDel">移除</button>
     <label>周遭留設 <input type="number" id="pbSelGap" min="0" max="200" step="0.5" style="width:5em"> m</label></div>
-  <div class="row" id="pbApplyRow" hidden><button id="pbApply" class="primary">確定分割</button></div>
-  <small>所需土地＝「建築面積÷建蔽率」和「總樓地板面積÷容積率」取大者，請先填第④項。「周遭留設」是這棟到地界和其他建物的最小距離（虛線框）；第③項的四向退縮只管到地界，兩者取大者。在「放建物」模式可拖動建物；紅色代表超出地界、退縮或重疊。概算，不含獎勵、停車、道路等限制。</small>
+  <small>所需土地＝「建築面積÷建蔽率」和「總樓地板面積÷容積率」取大者。「周遭留設」是這棟到地界和其他建物的最小距離（虛線框）；「直接切建地」的四向退縮只管到地界，兩者取大者。在「放建物」模式可拖動建物；紅色代表超出地界、退縮或重疊。概算，不含獎勵、停車、道路等限制。</small>
 
-  <h2>② 邊界平移分割</h2>
+  </details>
+  <details id="sec-shift"><summary>邊界平移分割</summary>
   <div class="row">平移距離 <input type="number" id="dist" min="0" step="0.5"> 公尺</div>
   <div class="row">或指定面積 <input type="number" id="area" min="0" step="10">
     <select id="unit"><option value="m2">㎡</option><option value="ping">坪</option></select></div>
 
-  <h2>③ 建物（切出建地，或用地圖上的「放建物」直接放置）</h2>
+  </details>
+  <details id="sec-lot"><summary>直接切建地（不列入建物清單）</summary>
   <div class="row">面寬 <input type="number" id="bw" min="0" step="1" style="width:80px">
     × 深 <input type="number" id="bd" min="0" step="1" style="width:80px"> m</div>
   <div class="row"><small>退縮（站在基準邊、面向土地看）</small></div>
@@ -132,25 +149,16 @@
   <div class="row">樓層數 <input type="number" id="bfl" min="1" max="200" step="1" value="1" style="width:70px"> 層
     <small>（改數字會套用到所選土地上的建物）</small></div>
   <div class="row"><small>「放建物」模式：點土地放置，面寬沿最近的地界；點已放的建物可選取，拖動、旋轉或按「移除」。可在同一塊土地放多棟，下方會合計建蔽率與容積率。</small></div>
-
-  <div class="row"><button id="apply" class="primary" disabled>確定分割</button></div>
-
-  <h2>④ 建蔽率／容積率</h2>
-  <div class="row">建蔽率 <input type="number" id="bcr" min="0" step="5" style="width:70px"> %
-    容積率 <input type="number" id="far" min="0" step="10" style="width:70px"> %</div>
-  <small>概算：不含容積獎勵、免計容積項目與其他法令限制。</small>
-
-  <h2>名稱（選取的土地）</h2>
-  <div class="row"><input type="text" id="name" maxlength="20" placeholder="例：停車場" disabled></div>
-
-  <h2>顯示</h2>
+  </details>
+  <details id="sec-show"><summary>顯示</summary>
   <div class="row">
     <label><input type="checkbox" id="showDim" checked> 邊長尺寸</label>
     <label><input type="checkbox" id="showArea" checked> 面積</label>
     <label><input type="checkbox" id="showText"> 原圖文字</label>
   </div>
 
-  <h2>匯出</h2>
+  </details>
+  <details id="sec-out"><summary>匯出</summary>
   <div class="row">原圖座標系 <select id="datum"><option value="97">TWD97</option><option value="67">TWD67（舊圖）</option></select></div>
   <div class="row"><small>只影響 SHP：選 TWD67 會轉成 TWD97，可能有數公尺誤差。</small></div>
   <div class="row">SHP 微調（公尺） 往東 <input type="number" id="adjE" value="0" step="0.1" style="width:5em"> 往北 <input type="number" id="adjN" value="0" step="0.1" style="width:5em"></div>
@@ -165,16 +173,21 @@
   </div>
   <div class="row"><small>進度會自動暫存在這支裝置的瀏覽器，不會上傳。</small> <button id="wipe">清除暫存</button></div>
 
-  <h2>面積表</h2>
+  </details>
+  <details id="sec-table"><summary>面積表</summary>
   <table><thead id="head"></thead><tbody id="list"></tbody></table>
+  </details>
   <p><small>滾輪（手機：兩指）縮放、按住拖曳移動。手機在「畫線／量測／放建物」模式：按住拖曳時游標會在手指上方並出現放大鏡，放開即確定；快速點一下則直接點該處。本工具僅供規劃討論，正式分割以地政機關測量為準。</small></p>
 </div>
+<div id="stage">
+<div id="tip"><div id="hint" role="status">請先選擇 DXF 圖檔或方案檔（底圖可先放、後放都行）。</div><button id="apply" class="primary" disabled>確定分割</button></div>
 <div id="main"><canvas id="cv"></canvas>
   <div id="bar">
     <button id="mSelect" class="on">選取</button><button id="mLine">畫線切</button><button id="mMeasure">量測</button><button id="mBuild">放建物</button><button id="mMerge">合併</button><button id="mImg" hidden>底圖</button>
     <span class="sp"></span>
     <button id="undo" disabled>↶ 復原</button><button id="redo" disabled>↷ 重做</button><button id="fit">全圖</button>
   </div>
+</div>
 </div>
 </div>
 
@@ -622,6 +635,12 @@ function rotateRect(rect, deg) {
   const cx = (rect[0][0] + rect[2][0]) / 2, cy = (rect[0][1] + rect[2][1]) / 2;
   return rect.map(([x, y]) => [cx + (x - cx) * c - (y - cy) * n, cy + (x - cx) * n + (y - cy) * c]);
 }
+// 保持中心與方向，改面寬與深
+function resizeRect(rect, w, d) {
+  const F = boxFrame(rect), c = [0, 1].map(k => (rect[0][k] + rect[2][k]) / 2);
+  const x = sub(rect[1], rect[0]).map(v => v / F.w * w / 2), y = sub(rect[3], rect[0]).map(v => v / F.d * d / 2);
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [0, 1].map(k => c[k] + i * x[k] + j * y[k]));
+}
 // 以某條邊為正面、中心放在 center 的矩形
 function rectAt(side, center, w, d) {
   const F = frame(side, false), [u, v] = F.loc(center);
@@ -1040,7 +1059,10 @@ const toScreen = p => [(p[0] - view.x) * view.s, (view.y - p[1]) * view.s];
 const toWorld = (x, y) => [x / view.s + view.x, view.y - y / view.s];
 const fmt = (n, d = 2) => n.toLocaleString('zh-TW', { minimumFractionDigits: d, maximumFractionDigits: d });
 const current = () => parcels.find(p => p.id === sel);
-const hint = t => { $('hint').textContent = t; };
+const hint = t => { $('hint').textContent = t; $('hint').scrollTop = 0; };
+const openSec = id => { $('sec-' + id).open = true; };
+// 匯入後收起用過的區塊，展開建物規劃
+const afterLoad = () => { $('sec-prj').open = $('sec-in').open = false; openSec('plan'); };
 
 function makeParcel(poly, name) {
   const id = nextId++;
@@ -1057,7 +1079,7 @@ function load(text) {
   texts = d.texts; cuts = []; seams = []; buildings = []; plans = []; bsel = null; history = []; future = [];
   $('restoreRow').hidden = true;
   keepOverlay(had);
-  clearSelection(); fit(); refresh();
+  clearSelection(); fit(); refresh(); afterLoad();
   hint(`已載入 ${parcels.length} 塊土地。${under ? '接著按「兩點對位」把底圖對上。' : '請點一塊土地。'}`);
 }
 
@@ -1067,8 +1089,9 @@ function fit() {
   if (!pts.length) return;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
-  const s = 0.9 * Math.min(cv.clientWidth / w, cv.clientHeight / h);
-  view = { s, x: Math.min(...xs) - (cv.clientWidth / s - w) / 2, y: Math.max(...ys) + (cv.clientHeight / s - h) / 2 };
+  const top = $('bar').offsetHeight + 6, room = cv.clientHeight - top; // 避開上方工具按鈕
+  const s = 0.9 * Math.min(cv.clientWidth / w, room / h);
+  view = { s, x: Math.min(...xs) - (cv.clientWidth / s - w) / 2, y: Math.max(...ys) + top / s + (room / s - h) / 2 };
   draw();
 }
 
@@ -1551,7 +1574,7 @@ function click(x, y) {
     if (!hit) { hint('請點在土地內。'); return; }
     sel = hit.id; sideIdx = null; preview = null;
     const g = tryPlace(w);
-    if (!g) { hint('請先在下方第③項輸入建物的面寬與深。'); refresh(); return; }
+    if (!g) { openSec('lot'); hint('請先在左側「直接切建地」輸入面寬與深；要放清單上的建物，請按清單的「擺放」。'); refresh(); return; }
     if (g.err === 'bounds') { hint('放不下：超出地界或不符合退縮。換個位置、縮小尺寸，或調小退縮。'); refresh(); return; }
     if (g.err === 'overlap') { hint('和其他建物重疊了，換個位置。'); refresh(); return; }
     remember();
@@ -1616,7 +1639,7 @@ function click(x, y) {
         }
       }
     });
-    if (found !== null) { sideIdx = found; updatePreview(wantsBuilding() ? 'build' : 'dist'); if (!wantsBuilding()) $('dist').focus(); return; }
+    if (found !== null) { sideIdx = found; openSec(wantsBuilding() ? 'lot' : 'shift'); updatePreview(wantsBuilding() ? 'build' : 'dist'); if (!wantsBuilding()) $('dist').focus(); return; }
   }
   const hit = parcels.find(p => inside(w, p.poly));
   clearSelection();
@@ -1720,7 +1743,7 @@ function setMode(m) {
     select: '請點一塊土地。',
     line: '點一下起點（靠近轉角或地界會自動吸附）。',
     measure: '點第一點開始量測，可連續點多點。',
-    build: '先在下方第③項輸入建物面寬與深（和退縮、樓層），再點土地放置；點已放的建物可選取、拖動。',
+    build: plans.length ? '點已放的建物可選取、拖動；要放新的，請按清單上的「擺放」。' : '先在「建物規劃」把建物加入清單，再按「擺放」；點已放的建物可選取、拖動。',
     merge: '請點選要合併的相鄰土地（至少 2 塊）。',
     img: '拖曳移動圖片，或按「兩點對位」。滾輪仍可縮放畫面。'
   }[m]);
@@ -1877,7 +1900,7 @@ function loadPlan(text) {
   $('restoreRow').hidden = true;
   keepOverlay(had);
   $('bcr').value = d.zoning.bcr || ''; $('far').value = d.zoning.far || '';
-  clearSelection(); fit(); refresh();
+  clearSelection(); fit(); refresh(); afterLoad();
   hint(`已開啟方案，共 ${parcels.length} 塊土地。${under ? '接著按「兩點對位」把底圖對上。' : ''}`);
 }
 
@@ -1966,7 +1989,7 @@ function alignClick(x, y) {
 }
 $('twoPt').onclick = () => {
   if (!worldPts().length) { hint('請先匯入 DXF 或方案檔，才有可以對的轉角。'); return; }
-  setMode('img');
+  openSec('img'); setMode('img');
   align = {};
   hint('第 1 點：先點「圖片上」一個認得出的轉角。（按 Esc 取消）');
   draw();
@@ -2070,12 +2093,12 @@ function plansUi() {
       }
     }
     row.className = 'row';
-    info.style.flex = '1';
-    info.textContent = `${q.name}：建築 ${fmt(q.foot, 0)}／樓地板 ${fmt(q.total, 0)} ㎡，${Math.ceil(q.total / q.foot - 1e-9)} 層` +
+    info.style.flexBasis = '100%';
+    info.textContent = `${q.name}：建築 ${fmt(q.foot, 0)}／樓地板 ${fmt(q.total, 0)} ㎡，${Math.ceil(q.total / q.foot - 1e-9)} 層，面寬 ${fmt(q.w, 1)} × 深 ${fmt(q.foot / q.w, 1)} m` +
       (q.gap ? `，留設 ${q.gap} m` : '') +
       `，所需土地 ${need ? fmt(need, 0) + ' ㎡' + needWhy(q, need, bcr, far) : '（請填建蔽率、容積率）'}・${state}`;
     if (b && b.id === bsel) info.style.fontWeight = 'bold';
-    row.append(info, button(b ? '選取' : '擺放', () => {
+    row.append(info, button('編輯', () => startEdit(q)), button(b ? '選取' : '擺放', () => {
       if (!parcels.length) { hint('請先匯入圖檔。'); return; }
       setMode('build');
       if (b) { bsel = b.id; hint('已選取建物。可拖動，或用按鈕旋轉、切地、移除。'); }
@@ -2092,7 +2115,49 @@ function plansUi() {
   $('pbSum').textContent = (plans.length || buildings.length) && parcels.length ? planSummary(bcr, far) : '';
   $('pbTools').hidden = !selected();
   if (selected() && document.activeElement !== $('pbSelGap')) $('pbSelGap').value = selected().gap || 0;
-  $('pbApplyRow').hidden = !(preview && preview.lotFor);
+  if (editing !== null && !plans.some(q => q.id === editing)) stopEdit();
+  const m = readSetbacks(), any = m.front || m.back || m.left || m.right;
+  $('sbNote').hidden = !any;
+  if (any) {
+    const note = document.createElement('small');
+    note.textContent = `⚠ 另有四向退縮（前 ${m.front}、後 ${m.back}、左 ${m.left}、右 ${m.right} m），也會套用到這裡。`;
+    $('sbNote').replaceChildren(note, button('去修改', () => { openSec('lot'); $('sbF').focus(); }));
+  }
+}
+let editing = null; // 正在編輯的清單項目；null＝新增
+const round1 = v => Math.round(v * 10) / 10;
+function startEdit(q) {
+  editing = q.id;
+  $('pbName').value = q.name; $('pbFoot').value = q.foot; $('pbTotal').value = q.total; $('pbW').value = round1(q.w); $('pbGap').value = q.gap;
+  $('pbAdd').textContent = '儲存修改'; $('pbCancel').hidden = false;
+  $('pbName').focus(); $('pbName').scrollIntoView({ block: 'center' });
+  hint(`正在編輯「${q.name}」。改好按「儲存修改」。`);
+}
+function stopEdit() {
+  editing = null;
+  ['pbName', 'pbFoot', 'pbTotal', 'pbW'].forEach(id => { $(id).value = ''; });
+  $('pbGap').value = 0;
+  $('pbAdd').textContent = '加入清單'; $('pbCancel').hidden = true;
+}
+$('pbCancel').onclick = () => { stopEdit(); hint('已取消編輯。'); };
+function savePlan(next) {
+  const old = plans.find(q => q.id === next.id), placed = buildings.some(b => b.pid === next.id);
+  if (round1(old.w) === next.w) next.w = old.w; // 面寬沒改就保留原本精確值
+  if (parcels.length) remember();
+  plans = plans.map(q => q.id === next.id ? next : q);
+  const d = next.foot / next.w, oldD = old.foot / old.w;
+  buildings = buildings.map(b => {
+    if (b.pid !== next.id) return b;
+    const F = boxFrame(b.rect), turned = Math.abs(F.w - oldD) + Math.abs(F.d - old.w) < Math.abs(F.w - old.w) + Math.abs(F.d - oldD); // 切地時可能轉了 90 度
+    const [w, h] = turned ? [d, next.w] : [next.w, d];
+    const same = next.w === old.w && next.foot === old.foot;
+    return { ...b, name: next.name, foot: next.foot, total: next.total, gap: next.gap, floors: Math.min(200, Math.ceil(next.total / next.foot - 1e-9)),
+      ...(same ? {} : { w: round1(w), d: round1(h), rect: resizeRect(b.rect, w, h) }) };
+  });
+  preview = null; cutFor = null;
+  stopEdit();
+  hint(`已修改「${next.name}」。` + (placed ? '已切好的土地不會跟著改，需要的話請復原後重切。' : ''));
+  refresh();
 }
 $('pbAdd').onclick = () => {
   const foot = Number($('pbFoot').value), total = Number($('pbTotal').value) || foot, w = Number($('pbW').value) || Math.round(Math.sqrt(foot) * 10) / 10;
@@ -2101,6 +2166,7 @@ $('pbAdd').onclick = () => {
   if (!(w > 0 && foot / w >= 1)) { hint('面寬太大，算出的深度不到 1 公尺。'); return; }
   const gap = Number($('pbGap').value) || 0;
   if (!(gap >= 0 && gap <= 200)) { hint('周遭留設請填 0 到 200 公尺。'); return; }
+  if (editing !== null) { savePlan({ id: editing, name: $('pbName').value.trim() || `建物${editing}`, foot, total, w, gap }); return; }
   if (plans.length >= 100) { hint('建物清單已滿 100 棟。'); return; }
   if (parcels.length) remember();
   const id = plans.reduce((m, q) => Math.max(m, q.id), 0) + 1;
@@ -2161,7 +2227,7 @@ $('pbCut').onclick = () => {
   if (!b) return;
   const st = statusOf(b), [bcr, far] = ratios();
   if (!st.parcel) { hint('請先把建物拖到土地內。'); return; }
-  if (!bNeed(b, bcr, far, readSetbacks())) { hint('請先在第④項填建蔽率或容積率。'); return; }
+  if (!bNeed(b, bcr, far, readSetbacks())) { openSec('plan'); hint('請先在「建物規劃」最上面填建蔽率或容積率。'); $('bcr').focus(); return; }
   clearSelection(); sel = st.parcel.id; cutFor = b.id;
   hint('請點這塊土地的一條邊（通常是臨路邊）。點靠哪一端，就從那一端切出建物用地。（按 Esc 取消）');
   refresh();
@@ -2198,7 +2264,6 @@ function applyLot() {
   hint('已分割。下一棟請在清單按「選取」或「擺放」。');
   refresh();
 }
-$('pbApply').onclick = () => $('apply').click();
 
 // ===== 本機專案（IndexedDB，不上傳） =====
 function projectStore(mode, run) {
