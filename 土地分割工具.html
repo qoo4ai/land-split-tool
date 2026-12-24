@@ -227,7 +227,7 @@
     <span class="sp"></span>
     <button id="undo" disabled>↶ 復原</button><button id="redo" disabled>↷ 重做</button><button id="fit">全圖</button>
   </div>
-  <div id="float" hidden><button id="pbCcw" title="逆時針轉">↺</button><button id="pbCw" title="順時針轉">↻</button><label><input type="checkbox" id="pbFine"> 細轉</label><button id="pbAlign">對齊地界</button><button id="pbCut" class="primary">切出土地</button><button id="pbDel">移除</button></div>
+  <div id="float" hidden><button id="pbCcw" title="逆時針轉">↺</button><button id="pbCw" title="順時針轉">↻</button><label><input type="checkbox" id="pbFine"> 細轉</label><label title="拖到地界附近時，留設範圍自動貼齊地界"><input type="checkbox" id="pbSnap" checked> 吸附</label><button id="pbAlign" title="對齊最近的地界；再按一次換下一條">對齊地界</button><button id="pbCut" class="primary">切出土地</button><button id="pbDel">移除</button></div>
   <div id="empty"><b>從地籍圖開始</b>
     <button id="emOpen" class="primary">匯入 DXF 或專案檔</button>
     <button id="emRestore" hidden>繼續上次的方案</button>
@@ -687,6 +687,30 @@ function buildingStatus(b, parcels, others, sb) {
   const F = boxFrame(b.rect), pts = parcel.poly.map(F.loc);
   if (!fitsBox(pts, edgeSetbacks(pts, withGap(sb, b.gap), false), [0, 0], [F.w, F.d])) return { parcel, err: 'bounds' };
   return { parcel, err: others.some(o => clash(b, o)) ? 'overlap' : null };
+}
+// 靠近地界時平移建物，讓留設（與四向退縮取大者）剛好貼到地界；角落可同時貼兩邊。
+// tol：每一邊可吸附的距離（公尺）；沒有可貼的邊就回傳 null
+function snapRect(rect, gap, poly, sb, tol) {
+  const F = boxFrame(rect), need = edgeSetbacks(poly.map(F.loc), withGap(sb, gap), false), near = [];
+  poly.forEach((a, i) => {
+    const b = poly[(i + 1) % poly.length], L = len(sub(b, a));
+    if (L < 1e-9) return;
+    const u = sub(b, a).map(v => v / L), n = inward({ a, b });
+    const along = rect.map(q => dot(sub(q, a), u)), move = need[i] - Math.min(...rect.map(q => dot(sub(q, a), n)));
+    if (Math.abs(move) <= tol && Math.max(...along) > 0 && Math.min(...along) < L) near.push({ a, b, n, move, need: need[i] });
+  });
+  const tries = near.map(e => ({ d: e.n.map(v => v * e.move), edges: [e] })), pairs = [];
+  near.forEach((p, i) => near.slice(i + 1).forEach(q => {
+    const k = cross(p.n, q.n);
+    if (Math.abs(k) < 0.1) return; // 幾乎平行，無法同時貼
+    pairs.push({ d: [(p.move * q.n[1] - q.move * p.n[1]) / k, (q.move * p.n[0] - p.move * q.n[0]) / k], edges: [p, q] });
+  }));
+  const short = (p, q) => len(p.d) - len(q.d);
+  for (const t of [...pairs.filter(t => len(t.d) <= 2 * tol).sort(short), ...tries.sort(short)]) {
+    const moved = rect.map(q => [q[0] + t.d[0], q[1] + t.d[1]]), G = boxFrame(moved), pts = poly.map(G.loc);
+    if (fitsBox(pts, edgeSetbacks(pts, withGap(sb, gap), false), [0, 0], [G.w, G.d])) return { rect: moved, edges: t.edges };
+  }
+  return null;
 }
 function rotateRect(rect, deg) {
   const r = deg * Math.PI / 180, c = Math.cos(r), n = Math.sin(r);
@@ -1440,6 +1464,15 @@ function draw() {
     tags.push({ lines: [[`可建 ${fmt(maxRect.w, 1)} × ${fmt(maxRect.d, 1)} m`]], size: 14, color: '#1f5fbf', prio: 2.5, force: true, spots: NEAR.map(([i, j]) => [x + i, y + j]) });
   }
   for (const c of cuts) offsetMark(c.side, c.dist);
+  if (!shot && drag && drag.snap) for (const v of drag.snap.edges) { // 拖動中正在貼齊的地界
+    ctx.strokeStyle = '#1d8a3c'; ctx.lineWidth = 7; ctx.lineCap = 'round'; path([v.a, v.b]); ctx.stroke(); ctx.lineCap = 'butt';
+  }
+  const along = shot || preview ? null : alignedSide();
+  if (along) { // 建物對齊的地界
+    ctx.strokeStyle = '#e07b00'; ctx.lineWidth = 7; ctx.lineCap = 'round'; path([along.a, along.b]); ctx.stroke(); ctx.lineCap = 'butt';
+    const [p, q] = [toScreen(along.a), toScreen(along.b)];
+    tags.push({ lines: [['對齊此邊']], size: 14, color: '#b35f00', prio: 0, force: true, spots: [.5, .3, .7].flatMap(t => [-16, 16].map(k => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t + k])) });
+  }
 
   const cur = current();
   if (cur && sideIdx !== null) {
@@ -1851,7 +1884,10 @@ cv.addEventListener('pointermove', e => {
     } else if (drag.bld) {
       if (drag.moved) {
         if (!drag.saved) { remember(); drag.saved = true; preview = null; bsel = drag.bld.id; }
-        const rect = drag.bld.rect.map(([x, y]) => [x + dx / view.s, y - dy / view.s]);
+        let rect = drag.bld.rect.map(([x, y]) => [x + dx / view.s, y - dy / view.s]);
+        const home = $('pbSnap').checked && parcels.find(p => inside(center({ rect }), p.poly));
+        drag.snap = home ? snapRect(rect, drag.bld.gap || 0, home.poly, readSetbacks(), Math.min(12 / view.s, 5)) : null;
+        if (drag.snap) rect = drag.snap.rect;
         buildings = buildings.map(b => b.id === bsel ? { ...b, rect } : b);
         draw();
       }
@@ -1876,10 +1912,16 @@ const endPtr = e => {
     }
     if (!drag.moved) click(e.offsetX, e.offsetY);
   }
-  const moved = drag && drag.saved;
+  const moved = drag && drag.saved, stuck = drag && drag.snap;
   const hadAim = !!aim;
   drag = null; aim = null;
-  if (moved) refresh();
+  if (moved) {
+    const st = selected() && statusOf(selected()), err = st && st.err;
+    if (err) hint(`${ERR_TEXT[err]}，請再調整。`, 'bad');
+    else if (stuck) hint(`已貼齊 ${stuck.edges.length} 條地界，留設 ${[...new Set(stuck.edges.map(v => fmt(v.need, 1)))].join('、')} m。不想吸附可取消建物旁的「吸附」。`, 'ok');
+    else hint('已移動。可繼續拖動，或按建物旁的「切出土地」。');
+    refresh();
+  }
   if (hadAim) draw();
 };
 cv.addEventListener('pointerup', endPtr);
@@ -2116,10 +2158,15 @@ const overlayDirty = () => {
   return !savedOverlay || ['blob', 't', 'ref'].some(k => n[k] !== savedOverlay[k]);
 };
 const markSaved = () => { savedOverlay = overlayNow(); dirtyUi(); };
-// 選取建物時，工具列跟在建物下方；放不下就移到上方
+// 建物（含留設）轉一圈會掃過的範圍，四角螢幕座標；和目前角度無關
+function around(b) {
+  const r = inflate(b.rect, b.gap || 0), R = len(sub(r[2], r[0])) / 2 * view.s, [x, y] = toScreen(center(b)).map(Math.round);
+  return [[x - R, y - R], [x + R, y - R], [x + R, y + R], [x - R, y + R]];
+}
+// 選取建物時，工具列跟在建物下方；放不下就移到上方。連續旋轉時位置不能跑掉，才好連點
 function floatUi() {
   const b = buildings.find(o => o.id === bsel), box = $('float');
-  const pts = b && mode === 'build' && placing === null && cutFor === null && !preview && !(drag && drag.moved) ? inflate(b.rect, b.gap || 0).map(toScreen) : null;
+  const pts = b && mode === 'build' && placing === null && cutFor === null && !preview && !(drag && drag.moved) ? around(b) : null;
   const W = cv.clientWidth, H = cv.clientHeight;
   if (!pts || pts.every(q => q[0] < 0) || pts.every(q => q[0] > W) || pts.every(q => q[1] < 0) || pts.every(q => q[1] > H)) { box.hidden = true; return; }
   box.hidden = false;
@@ -2410,12 +2457,22 @@ function changeSelected(rectOf) {
 const turnStep = () => $('pbFine').checked ? 1 : 15;
 $('pbCcw').onclick = () => changeSelected(b => rotateRect(b.rect, turnStep()));
 $('pbCw').onclick = () => changeSelected(b => rotateRect(b.rect, -turnStep()));
-$('pbAlign').onclick = () => changeSelected(b => {
-  const st = statusOf(b);
-  if (!st.parcel) { hint('建物不在土地內。', 'bad'); return b.rect; }
-  const F = boxFrame(b.rect), mid = center(b);
-  return rectAt(nearestSide(st.parcel.poly, mid), mid, F.w, F.d);
-});
+let aligned = null; // {rect, side}：剛對齊的地界；建物一移動或旋轉 rect 就換新的，標示自然失效
+const alignedSide = () => { const b = selected(); return b && aligned && aligned.rect === b.rect ? aligned.side : null; };
+$('pbAlign').onclick = () => {
+  const b = selected();
+  if (!b) return;
+  const st = statusOf(b), mid = center(b);
+  if (!st.parcel) { hint('建物不在土地內。', 'bad'); return; }
+  // 由近到遠；已對齊時換下一條
+  const list = sides(st.parcel.poly).map(v => ({ v, d: pointSeg(mid, v.a, v.b) })).sort((p, q) => p.d - q.d).map(o => o.v), now = alignedSide();
+  const i = now ? list.findIndex(v => v.a[0] === now.a[0] && v.a[1] === now.a[1]) + 1 : 0, side = list[i % list.length], F = boxFrame(b.rect);
+  changeSelected(() => rectAt(side, mid, F.w, F.d));
+  aligned = { rect: selected().rect, side };
+  const bad = statusOf(selected()).err;
+  hint(`已對齊橘色標示的地界（長 ${fmt(side.length)} m，第 ${i % list.length + 1}／${list.length} 條）。` + (bad ? `但${ERR_TEXT[bad]}，請拖動調整。` : '') + '再按一次換下一條。', bad ? 'bad' : 'ok');
+  draw();
+};
 $('pbSelGap').onchange = () => {
   const b = selected(), gap = Number($('pbSelGap').value) || 0;
   if (!b || !(gap >= 0 && gap <= 200)) { hint('周遭留設請填 0 到 200 公尺。', 'bad'); return; }

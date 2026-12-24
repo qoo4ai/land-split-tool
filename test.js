@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,rectAt,resizeRect,fitInside,cutForBuilding,lotStats,planStats,niceScale}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,snapRect,rectAt,resizeRect,fitInside,cutForBuilding,lotStats,planStats,niceScale}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -224,6 +224,21 @@ assert(G.signedArea(T) > rt.w * rt.d);
   assert.strictEqual(G.buildingStatus({ ...a, gap: 6 }, parcels, [b], sb).err, 'overlap');
   assert.strictEqual(G.buildingStatus(a, parcels, [{ ...b, gap: 6 }], sb).err, 'overlap');
   assert.strictEqual(G.buildingStatus({ ...a, gap: 18 }, parcels, [], sb).err, 'bounds'); // 距地界 15～17.5 m
+  // 吸附：單邊、角落、從界外拉回、斜放、太遠不吸
+  {
+    const put = (x, y, deg = 0) => G.rotateRect(G.rectAt(bottom, [O[0] + x, O[1] + y], 20, 15), deg);
+    const low = r => Math.min(...r.map(q => q[1])) - O[1], left = r => Math.min(...r.map(q => q[0])) - O[0];
+    const one = G.snapRect(put(50, 12), 3, face, sb, 2); // 離下界 4.5 m
+    assert.strictEqual(one.edges.length, 1); near(low(one.rect), 3, 1e-6); near(left(one.rect), 40, 1e-6);
+    const two = G.snapRect(put(14, 11.5), 3, face, sb, 2);
+    assert.strictEqual(two.edges.length, 2); near(low(two.rect), 3, 1e-6); near(left(two.rect), 3, 1e-6);
+    near(low(G.snapRect(put(50, 9), 3, face, sb, 2).rect), 3, 1e-6); // 留設已超出 1.5 m
+    near(low(G.snapRect(put(50, 12), 0, face, { ...sb, front: 5 }, 2).rect), 5, 1e-6); // 退縮較大時以退縮為準
+    const tilt = G.snapRect(put(50, 17, 30), 3, face, sb, 3);
+    near(low(tilt.rect), 3, 1e-6);
+    for (const r of [one, two, tilt]) assert.strictEqual(G.buildingStatus({ rect: r.rect, gap: 3 }, parcels, [], sb).err, null);
+    assert.strictEqual(G.snapRect(put(50, 25), 3, face, sb, 2), null);
+  }
   near(G.bNeed({ w: 20, d: 15, foot: 300, total: 300, gap: 5 }, 0.6, 2, sb), 30 * 25);
   near(G.bNeed({ w: 20, d: 15, foot: 300, total: 1200 }, 0.6, 2, sb), 600);
   const spaced = G.fitInside(face, bottom, 20, 15, sb, [], 5);
