@@ -3,7 +3,7 @@ const fs = require('fs');
 const assert = require('assert');
 const html = fs.readFileSync(__dirname + '/土地分割工具.html', 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,snapRect,rectAt,resizeRect,fitInside,cutForBuilding,lotStats,planStats,niceScale}')();
+const G = new Function(core + ';return {findFaces,signedArea,sides,depthOf,areaWithin,distForArea,offsetLine,splitPolygon,parseDxf,toDxf,toCsv,toShp,to97,shift,zipStore,toPlan,parsePlan,mergePolygons,cutsAfterMerge,buildingLot,rectOptions,rectsOverlap,placeBuilding,nearestSide,parseShp,datumOffset,imgToWorld,worldToImg,solveImg,turnImg,parseProject,lotNeed,bNeed,buildingStatus,rotateRect,snapRect,rectAt,resizeRect,fitInside,cutForBuilding,lotStats,planStats,niceScale}')();
 const near = (a, b, e = 0.01) => assert(Math.abs(a - b) < e, `${a} != ${b}`);
 const ring = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
 const total = ps => ps.reduce((s, p) => s + G.signedArea(p), 0);
@@ -63,6 +63,16 @@ near(G.areaWithin(m.poly, left, 15), 150);
 assert.strictEqual(G.splitPolygon(m.poly, ...G.offsetLine(left, 15), false).pieces.length, 2);
 // 分割過的兩塊可併回原狀
 near(G.signedArea(G.mergePolygons(cut.pieces).poly), 5000);
+// 平移分割後再把兩塊併回去：那條平移標示要跟著消失；併的是別的鄰地就保留
+const mark = { side: bottom, dist: 10 };
+assert.strictEqual(G.cutsAfterMerge([mark], G.mergePolygons(cut.pieces).poly).length, 0);
+const nb = [[100, 0], [130, 0], [130, 50], [100, 50]].map(p => [p[0] + O[0], p[1] + O[1]]);
+const upper = cut.pieces.find(p => Math.round(G.signedArea(p)) === 4000);
+assert.strictEqual(G.cutsAfterMerge([mark], G.mergePolygons([upper, nb]).poly).length, 1);
+// 基準邊被併進去也一樣拿掉
+const below = [[0, -20], [100, -20], [100, 0], [0, 0]].map(p => [p[0] + O[0], p[1] + O[1]]);
+const lower = cut.pieces.find(p => Math.round(G.signedArea(p)) === 1000);
+assert.strictEqual(G.cutsAfterMerge([mark], G.mergePolygons([lower, below]).poly).length, 0);
 // 不相鄰、只碰一角：拒絕
 const box = (x, y) => [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]];
 assert.strictEqual(G.mergePolygons([box(0, 0), box(20, 0)]), null);

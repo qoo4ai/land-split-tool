@@ -692,6 +692,18 @@ function placeBuilding(poly, side, center, w, d, sb, others) {
   return { rect, err: null };
 }
 
+// 平移標示的兩端：基準邊 1/5 處，以及平移後的分割線上（畫圖與合併共用）
+function cutMarkEnds(side, dist) {
+  const n = inward(side), m = [side.a[0] * 0.8 + side.b[0] * 0.2, side.a[1] * 0.8 + side.b[1] * 0.2];
+  return [m, [m[0] + n[0] * dist, m[1] + n[1] * dist]];
+}
+// 合併後，基準邊或分割線被併進土地內部的平移標示已經不成立，要拿掉
+function cutsAfterMerge(cuts, poly) {
+  const edge = p => Math.min(...poly.map((a, i) => pointSeg(p, a, poly[(i + 1) % poly.length])));
+  const buried = p => inside(p, poly) && edge(p) > TOL;
+  return cuts.filter(c => !cutMarkEnds(c.side, c.dist).some(buried));
+}
+
 function nearestSide(poly, p) {
   const ss = sides(poly);
   return ss.reduce((b, x) => pointSeg(p, x.a, x.b) < pointSeg(p, b.a, b.b) ? x : b, ss[0]);
@@ -1338,8 +1350,7 @@ function dimension(side, color, size, prio = 3) {
 // 標示「平移幾公尺」：從基準邊中點垂直拉到分割線
 function offsetMark(side, dist) {
   // 放在邊長的 1/5 處，避開土地中央的面積文字
-  const n = inward(side), m = [side.a[0] * 0.8 + side.b[0] * 0.2, side.a[1] * 0.8 + side.b[1] * 0.2];
-  const end = [m[0] + n[0] * dist, m[1] + n[1] * dist];
+  const [m, end] = cutMarkEnds(side, dist);
   ctx.strokeStyle = '#c0261c'; ctx.lineWidth = 1.5; ctx.setLineDash([]);
   path([m, end]); ctx.stroke();
   for (const p of [m, end]) {
@@ -1760,6 +1771,7 @@ function merge() {
   parcels.splice(parcels.indexOf(chosen[0]), 1, made);
   parcels = parcels.filter(p => !chosen.includes(p));
   seams = seams.concat(m.seams);
+  cuts = cutsAfterMerge(cuts, m.poly);
   setMode('select');
   sel = made.id;
   hint('已合併。現在點一條邊界，就能跨原地界平移分割。', 'ok');
