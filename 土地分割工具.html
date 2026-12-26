@@ -101,8 +101,10 @@
   .sheet { position: fixed; inset: 0; z-index: 10; overflow: auto; background: var(--color-surface-sheet); }
   .sheetbar { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--space-03); flex-wrap: wrap; align-items: center; padding: var(--space-03) var(--space-05); background: var(--color-surface); border-bottom: var(--border-thin) solid var(--color-border); }
   .sheet tbody tr { cursor: default; }
-  #cmpBody { display: flex; gap: var(--space-05); padding: var(--space-05); align-items: flex-start; }
-  #cmpBody section { flex: 1 0 var(--size-card-min); max-width: var(--size-card-max); padding: var(--space-04); background: var(--color-surface); border-radius: var(--radius-md); }
+  /* 方案比較：放不下時左右滑動，每次停在一案的開頭（CSS scroll-snap，取代輪播套件；見 frontend-component-reuse Skill） */
+  #cmpBody { display: flex; gap: var(--space-05); padding: var(--space-05); align-items: flex-start; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: var(--space-05); overscroll-behavior-x: contain; }
+  #cmpBody:focus-visible { outline: var(--border-thick) solid var(--color-primary); outline-offset: calc(-1 * var(--border-thick)); }
+  #cmpBody section { flex: 1 0 var(--size-card-min); max-width: var(--size-card-max); padding: var(--space-04); background: var(--color-surface); border-radius: var(--radius-md); scroll-snap-align: start; }
   #cmpBody canvas, #rptMap canvas { position: static; display: block; width: 100%; height: auto; cursor: default; border: var(--border-thin) solid var(--color-border-map); }
   #paper #rptMap canvas { width: 186mm; border: 0; } /* 固定紙面寬度，比例尺才準（紙面用 mm，不套螢幕 token） */
   #cmpBody h3 { margin: 0 0 var(--space-03); font-size: var(--type-03); }
@@ -129,6 +131,7 @@
     input[type=number], input[type=text], select { min-height: var(--size-touch); font-size: var(--type-03); } /* 16px 避免 iOS 自動放大 */
     input[type=checkbox] { width: var(--size-icon); height: var(--size-icon); }
     td, th { padding: var(--space-03) var(--space-02); }
+    #cmpBody section { flex-basis: calc(100% - var(--space-07)); } /* 一次看一案，右邊露出下一案提示可滑動 */
   }
   @media print {
     body.printing { display: block; height: auto; }
@@ -283,7 +286,7 @@
 
 <div id="cmp" class="sheet" hidden>
   <div class="sheetbar"><b>方案比較</b><span class="grow"></span><button id="cmpClose">關閉</button></div>
-  <div id="cmpBody"></div>
+  <div id="cmpBody" tabindex="0" aria-label="方案比較，可左右捲動"></div>
 </div>
 <div id="rpt" class="sheet" hidden>
   <div class="sheetbar"><label>標題 <input type="text" id="rptTitle" maxlength="60" class="w-xl"></label>
