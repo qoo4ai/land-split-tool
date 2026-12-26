@@ -106,7 +106,7 @@
 
 ## 9. 改畫面後的檢查流程
 
-1. 先讀這份 DESIGN.md，需要新值時**先新增 token**，再使用。
+1. 先讀這份 DESIGN.md，需要新值時**先新增 token**，再使用。要加新的互動元件（表格、浮層、通知、拖拽、輪播…）時，另讀 `.claude/skills/frontend-component-reuse/SKILL.md`。
 2. `node test.js`（功能測試）與 `node tools/check-design.js`（樣式只用 token）都要通過。
 3. 實際渲染截圖：桌機 1440×900、手機 390×844 各一張；需要時載入一份範例圖（見 `.claude/skills/frontend-design/SKILL.md`）。
 4. 對照截圖檢查：
